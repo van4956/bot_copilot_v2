@@ -9,21 +9,22 @@ import logging
 import os
 import re
 from collections.abc import AsyncIterator, Mapping
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from urllib.parse import parse_qsl, urlsplit
 
 import asyncpg
-from aiogram import Bot
 from aiohttp import web
 
 from prototypes.wordli.definitions import StaticDefinitionCatalog
 from prototypes.wordli.telegram_auth import MAX_TELEGRAM_USER_ID
 
 from .engine import BOARD_COUNT, MAX_ATTEMPTS, QuordleEngine
+from .reminder_locale import production_locale_reader
 from .server import create_app, initialise_connection, notify_players
 from .storage import Storage
+from .telegram_client import TelegramClient
 
 DATABASE = "copilot_quordle"
 COLUMNS = {
@@ -48,6 +49,7 @@ class ProductionConfig:
     expected_username: str
     reminders_enabled: bool
     port: int
+    locale_database: str
 
 
 def _origin(raw: str) -> str:
@@ -131,6 +133,7 @@ def load_config(environ: Mapping[str, str] | None = None) -> ProductionConfig:
         database_url=_database_url(env.get("QUORDLE_DATABASE_URL", "")),
         token=token, expected_id=int(identifier), expected_username=username,
         reminders_enabled=reminders == "true", port=int(port),
+        locale_database=env.get("QUORDLE_LOCALE_DATABASE", ""),
     )
 
 
@@ -179,9 +182,9 @@ async def check_database(pool: asyncpg.Pool) -> None:
             raise RuntimeError("Не подтверждены права или индексы КВОРДЛИ.")
 
 
-async def verify_bot(bot: Bot, config: ProductionConfig) -> None:
+async def verify_bot(bot: TelegramClient, config: ProductionConfig) -> None:
     """Сверяет настоящий ID и username бота до открытия HTTP-порта."""
-    identity = await bot.get_me(request_timeout=10)
+    identity = await bot.get_me()
     if (
         not identity.is_bot or identity.id != config.expected_id
         or (identity.username or "").casefold() != config.expected_username.casefold()
@@ -310,14 +313,21 @@ async def create_production_app(config: ProductionConfig) -> web.Application:
 
     async def resources(_: web.Application) -> AsyncIterator[None]:
         """Не допускает запуск с неподтверждённой БД либо Telegram-ботом."""
-        async with pool, Bot(token=config.token) as bot:
+        async with pool, TelegramClient(config.token) as bot, AsyncExitStack() as stack:
             await check_database(pool)
             await verify_bot(bot, config)
             worker = None
             try:
                 if config.reminders_enabled:
+                    locale_reader = await stack.enter_async_context(
+                        production_locale_reader(
+                            config.database_url, config.locale_database
+                        )
+                    )
                     worker = asyncio.create_task(
-                        notify_players(storage, bot, config.webapp_url)
+                        notify_players(
+                            storage, bot, config.webapp_url, locale_reader=locale_reader
+                        )
                     )
                 yield
             finally:

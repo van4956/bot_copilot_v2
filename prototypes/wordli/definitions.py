@@ -7,11 +7,13 @@ import re
 import unicodedata
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlsplit
 
 from .engine import DEFAULT_DICTIONARY, GameError
-from .storage import WordliStorage
+
+if TYPE_CHECKING:
+    from .storage import WordliStorage
 
 DEFAULT_DEFINITIONS = (
     Path(__file__).resolve().parent / "data/definitions_ru.json"

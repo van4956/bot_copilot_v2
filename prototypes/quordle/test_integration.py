@@ -5,19 +5,67 @@ import hashlib
 import hmac
 import json
 import os
+import subprocess
+import sys
 import time
 import unittest
+from pathlib import Path
+from textwrap import dedent
 from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import urlencode
 from uuid import uuid4
 
 import asyncpg
 from aiohttp.test_utils import TestClient, TestServer
-from dotenv import dotenv_values
 
 from .engine import GameError, QuordleEngine
 from .server import PG_FILE, create_app, initialise_connection
 from .storage import TEST_DATABASE, Player, RevisionConflict, Storage
+
+
+class ApiDependenciesTest(unittest.TestCase):
+    """Проверяет импорты в чистом интерпретаторе без polling-зависимостей."""
+
+    def test_production_and_local_api_need_no_polling_framework(self) -> None:
+        """Без aiogram рабочий модуль импортируется, тестовый доходит до пула."""
+        script = dedent("""
+            import asyncio
+            import sys
+            from types import SimpleNamespace
+            from unittest.mock import patch
+
+            sys.modules["aiogram"] = None
+            sys.modules["dotenv"] = None
+            from prototypes.quordle import production_server, server
+
+            values = {
+                "POSTGRES_DB": "copilot_quordle_test",
+                "POSTGRES_USER": "quordle_test", "POSTGRES_PASSWORD": "0" * 64,
+                "APP_ENV": "test", "BOT_TOKEN_TEST": "42:dummy",
+                "EXPECTED_TEST_BOT_ID": "42", "OWNER": "10",
+                "EXPECTED_TEST_BOT_USERNAME": "tg_template_test_bot",
+            }
+            sys.modules["dotenv"] = SimpleNamespace(
+                dotenv_values=lambda *args, **kwargs: values
+            )
+            class OfflineStop(Exception):
+                'Останавливает тест до первого подключения.'
+
+            with patch.dict("os.environ", APP_ENV="test"), patch.object(
+                server.asyncpg, "create_pool", side_effect=OfflineStop
+            ) as pool:
+                try:
+                    asyncio.run(server.run("https://test.invalid", 8792, False))
+                except OfflineStop:
+                    pass
+                pool.assert_called_once()
+            assert "prototypes.quordle.demo_bot" not in sys.modules
+        """)
+        subprocess.run(
+            [sys.executable, "-B", "-c", script],
+            cwd=Path(__file__).resolve().parents[2], check=True,
+            capture_output=True, timeout=30,
+        )
 
 
 def signed_data(user_id: int, token: str) -> str:
@@ -130,6 +178,8 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         """Подключает только базу локального стенда и выбирает синтетический ID."""
+        from dotenv import dotenv_values
+
         config = dotenv_values(PG_FILE, interpolate=False)
         self.pool = await asyncpg.create_pool(
             host="127.0.0.1",

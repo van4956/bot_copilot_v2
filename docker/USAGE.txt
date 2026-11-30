@@ -25,6 +25,7 @@ docker build -f docker/Dockerfile.quordle -t copilot-quordle:RELEASE .
 
 Для выбора проверенного тега: COPILOT_IMAGE_TAG, WORDLI_IMAGE_TAG, QUORDLE_IMAGE_TAG.
 Для новой игры требуется QUORDLE_ENV_FILE (абсолютный путь к защищённому env).
+Для языка уведомлений: QUORDLE_LOCALE_DATABASE — имя основной БД бота (не URL); сначала применить миграцию 006 в этой БД.
 Миграция, обратный прокси /quordle/, проверки и откат: deployment/quordle/README.md.
 
 Контекст сборки — корень репозитория. Для каждого production Dockerfile

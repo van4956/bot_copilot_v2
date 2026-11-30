@@ -5,16 +5,14 @@ import os
 import unittest
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 from zoneinfo import ZoneInfo
 
 import asyncpg
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
-from aiogram.methods import SendMessage
-from dotenv import dotenv_values
 
 from .engine import QuordleEngine
 from .server import (
+    LOCALE_RETRY_SECONDS,
     NOTICE,
     PG_FILE,
     initialise_connection,
@@ -22,6 +20,7 @@ from .server import (
     notify_players,
 )
 from .storage import TEST_DATABASE, Player, ReminderClaim, Storage, _reminder_day
+from .telegram_client import ReminderDelivery
 
 NOW = datetime(2026, 11, 24, 6, 9, 30, tzinfo=timezone.utc)
 ORIGIN = "https://games.example.org/"
@@ -49,40 +48,127 @@ class ReminderTest(unittest.IsolatedAsyncioTestCase):
         loop = Mock(time=Mock(side_effect=[0, 3, 15, 32, 32, 40]))
         notify = AsyncMock()
         sleep = AsyncMock(side_effect=[None, None, asyncio.CancelledError()])
+        locale_reader = AsyncMock(return_value="ru")
         with (
             patch("prototypes.quordle.server.notify_due", new=notify),
             patch("asyncio.get_running_loop", return_value=loop),
             patch("asyncio.sleep", new=sleep),
             self.assertRaises(asyncio.CancelledError),
         ):
-            await notify_players(AsyncMock(), AsyncMock(), ORIGIN)
+            await notify_players(
+                AsyncMock(), AsyncMock(), ORIGIN, locale_reader=locale_reader
+            )
         self.assertEqual(notify.await_count, 3)
+        for args in notify.await_args_list:
+            self.assertIs(args.kwargs["locale_reader"], locale_reader)
         self.assertEqual([call.args[0] for call in sleep.await_args_list], [12, 0, 7])
 
     async def test_delivery_outcomes(self) -> None:
         """Успех, явный отказ и потеря ответа не приравниваются к доставке."""
-        method = SendMessage(chat_id=42, text="Пример")
-        for error, status in (
-            (None, "sent"),
-            (TelegramRetryAfter(method, "rate limit", 90), "retry"),
-            (TelegramForbiddenError(method, "blocked"), "blocked"),
-            (TimeoutError(), "failed"),
+        for delivery in (
+            ReminderDelivery("sent"),
+            ReminderDelivery("retry", 90),
+            ReminderDelivery("blocked"),
+            ReminderDelivery("failed"),
         ):
+            status = delivery.outcome
             with self.subTest(status=status):
                 storage, bot = AsyncMock(), AsyncMock()
-                claim = ReminderClaim(42, "en", NOW.date(), "synthetic")
+                claim = ReminderClaim(42, "ru", NOW.date(), "synthetic")
+                locale_reader = AsyncMock(return_value="en")
                 storage.reminder_candidates.return_value = [42]
                 storage.claim_reminder.return_value = claim
-                bot.send_message.side_effect = error
-                await notify_due(storage, bot, ORIGIN, {42}, lambda: NOW)
+                bot.send_message.return_value = delivery
+                await notify_due(
+                    storage, bot, ORIGIN, {42}, lambda: NOW,
+                    locale_reader=locale_reader,
+                )
                 storage.claim_reminder.assert_awaited_once_with(42, NOW, {42})
+                locale_reader.assert_awaited_once_with(42)
                 args = (claim, status)
                 if status == "retry":
                     args += (NOW + timedelta(seconds=90),)
                 storage.finish_reminder.assert_awaited_once_with(*args)
                 self.assertEqual(bot.send_message.await_args.args, (42, NOTICE["en"][0]))
-        self.assertEqual(set(NOTICE), {"ru", "en", "es", "uk"})
         self.assertFalse(any("(" in text for text, _ in NOTICE.values()))
+
+    async def test_localized_markup_opens_game_and_reuses_main_menu(self) -> None:
+        """Во всех локалях первая кнопка открывает игру, вторая — главное меню."""
+        back_labels = {
+            "ru": "Назад на главную ↩️", "en": "Back to main ↩️",
+            "es": "Volver al inicio ↩️", "uk": "Назад на головну ↩️",
+        }
+        self.assertEqual(NOTICE.keys(), back_labels.keys())
+        for locale in (*back_labels, "unknown", None):
+            with self.subTest(locale=locale):
+                storage, bot = AsyncMock(), AsyncMock()
+                storage.reminder_candidates.return_value = [42]
+                storage.claim_reminder.return_value = ReminderClaim(
+                    42, "en", NOW.date(), "claim"
+                )
+                bot.send_message.return_value = ReminderDelivery("sent")
+                await notify_due(
+                    storage, bot, ORIGIN, {42}, lambda: NOW,
+                    locale_reader=AsyncMock(return_value=locale),
+                )
+                language = locale if locale in back_labels else "ru"
+                text, _ = NOTICE[language]
+                self.assertNotIn("\U0001f9e9", text)
+                bot.send_message.assert_awaited_once_with(
+                    42, text, reply_markup={"inline_keyboard": [
+                        [{"text": "КВОРДЛИ", "web_app": {"url": ORIGIN}}],
+                        [{"text": back_labels[language],
+                          "callback_data": "wordli_back_to_main"}],
+                    ]},
+                )
+
+    async def test_next_notice_uses_new_bot_language(self) -> None:
+        """После смены языка не ждёт открытия игры и не использует старый язык."""
+        storage, bot = AsyncMock(), AsyncMock()
+        storage.reminder_candidates.return_value = [42]
+        storage.claim_reminder.side_effect = [
+            ReminderClaim(42, "uk", NOW.date(), "first"),
+            ReminderClaim(42, "uk", NOW.date() + timedelta(days=1), "next"),
+        ]
+        bot.send_message.return_value = ReminderDelivery("sent")
+        locale_reader = AsyncMock(side_effect=["en", "es"])
+        for day in (NOW, NOW + timedelta(days=1)):
+            await notify_due(
+                storage, bot, ORIGIN, {42}, lambda: day,
+                locale_reader=locale_reader,
+            )
+        self.assertEqual(locale_reader.await_args_list, [call(42), call(42)])
+        self.assertEqual(
+            [request.args for request in bot.send_message.await_args_list],
+            [(42, NOTICE["en"][0]), (42, NOTICE["es"][0])],
+        )
+
+    async def test_locale_read_failure_retries_without_sending(self) -> None:
+        """Сбой чтения ставит повтор и не мешает обработке другого игрока."""
+        storage, bot = AsyncMock(), AsyncMock()
+        failed = ReminderClaim(42, "en", NOW.date(), "first")
+        ready = ReminderClaim(43, "en", NOW.date(), "second")
+        storage.reminder_candidates.return_value = [42, 43]
+        storage.claim_reminder.side_effect = [failed, ready]
+        bot.send_message.return_value = ReminderDelivery("sent")
+        private = "private-database-detail"
+        locale_reader = AsyncMock(side_effect=[TimeoutError(private), "uk"])
+        with self.assertLogs("prototypes.quordle.server", level="WARNING") as logs:
+            await notify_due(
+                storage, bot, ORIGIN, {42, 43}, lambda: NOW,
+                locale_reader=locale_reader,
+            )
+        self.assertNotIn(private, "\n".join(logs.output))
+        self.assertEqual(locale_reader.await_args_list, [call(42), call(43)])
+        bot.send_message.assert_awaited_once()
+        self.assertEqual(bot.send_message.await_args.args, (43, NOTICE["uk"][0]))
+        self.assertEqual(
+            storage.finish_reminder.await_args_list,
+            [
+                call(failed, "retry", NOW + timedelta(seconds=LOCALE_RETRY_SECONDS)),
+                call(ready, "sent"),
+            ],
+        )
 
     async def test_cancel_does_not_claim_remaining_players(self) -> None:
         """При выключении неопределённым остаётся только начатый запрос."""
@@ -90,9 +176,14 @@ class ReminderTest(unittest.IsolatedAsyncioTestCase):
         storage.reminder_candidates.return_value = [42, 43]
         storage.claim_reminder.return_value = ReminderClaim(42, "ru", NOW.date(), "claim")
         bot.send_message.side_effect = asyncio.CancelledError()
+        locale_reader = AsyncMock(return_value="ru")
         with self.assertRaises(asyncio.CancelledError):
-            await notify_due(storage, bot, ORIGIN, {42, 43}, lambda: NOW)
+            await notify_due(
+                storage, bot, ORIGIN, {42, 43}, lambda: NOW,
+                locale_reader=locale_reader,
+            )
         storage.claim_reminder.assert_awaited_once_with(42, NOW, {42, 43})
+        locale_reader.assert_awaited_once_with(42)
         storage.finish_reminder.assert_not_awaited()
 
 
@@ -102,6 +193,8 @@ class DatabaseReminderTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         """Открывает один сеанс со своей временной копией структуры таблицы."""
+        from dotenv import dotenv_values
+
         pg = dotenv_values(PG_FILE, interpolate=False)
         self.conn = await asyncpg.connect(
             host="127.0.0.1", port=55492, database=TEST_DATABASE, user="quordle_test",

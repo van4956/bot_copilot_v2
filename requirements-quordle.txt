@@ -1,3 +1,4 @@
-# HTTP API, общий словарь и уведомления Telegram, без polling и тестового бота.
--r requirements-wordli.txt
-aiogram==3.33.0
+# HTTP API и Telegram через aiohttp, PostgreSQL напрямую через asyncpg.
+aiohttp==3.14.5
+asyncpg==0.30.0
+tzdata==2026.6

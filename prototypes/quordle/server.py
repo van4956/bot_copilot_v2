@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,11 +15,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import asyncpg
-from aiogram import Bot
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 from aiohttp import web
-from dotenv import dotenv_values
 
 from prototypes.wordli.definitions import StaticDefinitionCatalog
 from prototypes.wordli.engine import normalize_word
@@ -27,6 +23,7 @@ from prototypes.wordli.telegram_auth import validate_init_data
 
 from .engine import GameError, QuordleEngine
 from .storage import TEST_DATABASE, Player, RevisionConflict, Storage
+from .telegram_client import TelegramClient
 
 STATIC_ROOT = Path(__file__).resolve().parent
 ROOT = STATIC_ROOT.parents[1]
@@ -35,11 +32,13 @@ ASSETS = {"index.html", "quordle.js", "quordle.css"}
 TUNNEL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com\Z")
 LOGGER = logging.getLogger(__name__)
 REMINDER_POLL_INTERVAL = 15
+LOCALE_RETRY_SECONDS = 60
+LocaleReader = Callable[[int], Awaitable[str | None]]
 NOTICE = {
-    "ru": ("Готова новая партия в КВОРДЛИ 🧩", "Играть"),
-    "en": ("A new КВОРДЛИ puzzle is ready 🧩", "Play"),
-    "es": ("Nueva partida de КВОРДЛИ 🧩", "Jugar"),
-    "uk": ("Нова партія КВОРДЛІ 🧩", "Грати"),
+    "ru": ("Готова новая партия в КВОРДЛИ", "Назад на главную ↩️"),
+    "en": ("A new КВОРДЛИ puzzle is ready", "Back to main ↩️"),
+    "es": ("Nueva partida de КВОРДЛИ", "Volver al inicio ↩️"),
+    "uk": ("Нова партія КВОРДЛІ", "Назад на головну ↩️"),
 }
 
 
@@ -73,47 +72,69 @@ def _utc_now() -> datetime:
 
 async def notify_due(
     storage: Storage,
-    bot: Bot,
+    bot: TelegramClient,
     origin: str,
     allowed: set[int] | None = None,
     clock: Callable[[], datetime] = _utc_now,
+    *,
+    locale_reader: LocaleReader,
 ) -> None:
     """Обрабатывает один утренний обход; неопределённую доставку не повторяет."""
     for user_id in await storage.reminder_candidates(clock(), allowed):
         claim = await storage.claim_reminder(user_id, clock(), allowed)
         if claim is None:
             continue
-        text, label = NOTICE.get(claim.locale, NOTICE["ru"])
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text=label, web_app=WebAppInfo(url=origin))
-        ]])
         try:
-            await bot.send_message(user_id, text, reply_markup=keyboard, request_timeout=10)
-        except TelegramRetryAfter as error:
-            # Telegram явно отказал. Не повторяем до его срока или вне окна.
-            delay = max(1, error.retry_after)
-            await storage.finish_reminder(
-                claim, "retry", clock() + timedelta(seconds=delay)
+            locale = await locale_reader(user_id)
+        except Exception as error:
+            # Отправки ещё не было: используем штатный ограниченный повтор.
+            LOGGER.warning(
+                "Язык напоминания недоступен: %s", type(error).__name__
             )
-        except TelegramForbiddenError:
-            await storage.finish_reminder(claim, "blocked")
+            await storage.finish_reminder(
+                claim, "retry", clock() + timedelta(seconds=LOCALE_RETRY_SECONDS)
+            )
+            continue
+        text, back = NOTICE.get(locale or "ru", NOTICE["ru"])
+        keyboard = {
+            "inline_keyboard": [
+                [{"text": "КВОРДЛИ", "web_app": {"url": origin}}],
+                [{"text": back, "callback_data": "wordli_back_to_main"}],
+            ]
+        }
+        try:
+            delivery = await bot.send_message(user_id, text, reply_markup=keyboard)
         except Exception as error:
             # Сетевой сбой может означать доставку без ответа: повтор опасен.
             LOGGER.warning("Доставка напоминания не подтверждена: %s", type(error).__name__)
             await storage.finish_reminder(claim, "failed")
+            continue
+        if delivery.outcome == "retry":
+            # Telegram явно отказал. Не повторяем до его срока или вне окна.
+            delay = max(1, delivery.retry_after or 60)
+            await storage.finish_reminder(
+                claim, "retry", clock() + timedelta(seconds=delay)
+            )
         else:
-            await storage.finish_reminder(claim, "sent")
+            await storage.finish_reminder(claim, delivery.outcome)
 
 
 async def notify_players(
-    storage: Storage, bot: Bot, origin: str, allowed: set[int] | None = None
+    storage: Storage,
+    bot: TelegramClient,
+    origin: str,
+    allowed: set[int] | None = None,
+    *,
+    locale_reader: LocaleReader,
 ) -> None:
     """Проверяет добровольные напоминания до остановки HTTP-сервера."""
     loop = asyncio.get_running_loop()
     while True:
         started = loop.time()
         try:
-            await notify_due(storage, bot, origin, allowed)
+            await notify_due(
+                storage, bot, origin, allowed, locale_reader=locale_reader
+            )
         except Exception as error:
             LOGGER.warning("Напоминания недоступны: %s", type(error).__name__)
         # Время обработки входит в интервал, обходы не накладываются.
@@ -249,7 +270,10 @@ async def initialise_connection(connection: asyncpg.Connection) -> None:
 
 async def run(origin: str, port: int, preview: bool) -> None:
     """Подключается только к локальной тестовой БД, затем поднимает HTTP."""
-    from .demo_bot import load_test_identity, verify_test_bot
+    from dotenv import dotenv_values
+
+    from .demo_identity import load_test_identity, verify_test_bot
+    from .reminder_locale import make_local_locale_reader
 
     pg = dotenv_values(PG_FILE, interpolate=False)
     if (
@@ -280,11 +304,14 @@ async def run(origin: str, port: int, preview: bool) -> None:
         if not preview:
             async def telegram(_: web.Application) -> AsyncIterator[None]:
                 """Проверяет личность бота и завершает обработчик уведомлений."""
-                async with Bot(token=token) as bot:
+                async with TelegramClient(token) as bot:
                     await verify_test_bot(bot, expected)
+                    locale_reader = make_local_locale_reader()
                     updated = await storage.refresh_test_ratings()
                     LOGGER.info("Обновлено тестовых рейтингов КВОРДЛИ: %d.", updated)
-                    worker = asyncio.create_task(notify_players(storage, bot, origin, allowed))
+                    worker = asyncio.create_task(notify_players(
+                        storage, bot, origin, allowed, locale_reader=locale_reader
+                    ))
                     try:
                         yield
                     finally:

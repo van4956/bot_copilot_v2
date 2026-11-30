@@ -27,6 +27,7 @@ def environment() -> dict[str, str]:
         ),
         "QUORDLE_EXPECTED_BOT_ID": "1234",
         "QUORDLE_EXPECTED_BOT_USERNAME": "@sample_game_bot",
+        "QUORDLE_LOCALE_DATABASE": "copilot_main",
         "BOT_TOKEN": "1234:dummy_token",
     }
 
@@ -105,7 +106,7 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     with self.assertRaises(RuntimeError):
                         await prod.verify_bot(bot, config)
-                bot.get_me.assert_awaited_with(request_timeout=10)
+                bot.get_me.assert_awaited_with()
 
     async def test_schema_without_ddl(self) -> None:
         """Каталоги только читаются, несовпадения блокируют запуск."""
@@ -169,12 +170,15 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(enabled=enabled):
                 pool = MagicMock()
                 bot_class = MagicMock()
+                reader_context = MagicMock()
+                reader = reader_context.return_value.__aenter__.return_value
                 expected_bot = bot_class.return_value.__aenter__.return_value
                 with (
                     patch.object(prod.asyncpg, "create_pool", return_value=pool),
-                    patch.object(prod, "Bot", bot_class),
+                    patch.object(prod, "TelegramClient", bot_class),
                     patch.object(prod, "check_database", new_callable=AsyncMock) as db,
                     patch.object(prod, "verify_bot", new_callable=AsyncMock) as verify,
+                    patch.object(prod, "production_locale_reader", reader_context),
                     patch.object(prod, "notify_players", new_callable=AsyncMock) as worker,
                 ):
                     current = replace(config, reminders_enabled=enabled)
@@ -187,12 +191,35 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(0)
                         if enabled:
                             self.assertEqual(worker.await_args.args[2], config.webapp_url)
+                            reader_context.assert_called_once_with(
+                                config.database_url, "copilot_main"
+                            )
+                            self.assertIs(worker.await_args.kwargs["locale_reader"], reader)
                         else:
                             worker.assert_not_called()
+                            reader_context.assert_not_called()
                     finally:
                         await runner.cleanup()
                     pool.__aexit__.assert_awaited_once()
                     bot_class.return_value.__aexit__.assert_awaited_once()
+                    if enabled:
+                        reader_context.return_value.__aexit__.assert_awaited_once()
+
+    async def test_rating_command_does_not_open_locale_database(self) -> None:
+        """Разовая сверка рейтинга не требует настроенного источника языка."""
+        env = environment()
+        env.pop("QUORDLE_LOCALE_DATABASE")
+        config = prod.load_config(env | {"QUORDLE_REMINDERS_ENABLED": "true"})
+        with (
+            patch.object(prod.asyncpg, "create_pool", return_value=MagicMock()) as pool,
+            patch.object(prod, "reconcile_ratings", new=AsyncMock(return_value={})),
+            patch.object(prod, "production_locale_reader") as locales,
+            patch("builtins.print"),
+        ):
+            await prod._rating_command(config, apply=False)
+        self.assertEqual(pool.call_count, 1)
+        self.assertEqual(pool.call_args.kwargs["dsn"], config.database_url)
+        locales.assert_not_called()
 
 
 class RatingCommandTest(unittest.IsolatedAsyncioTestCase):
