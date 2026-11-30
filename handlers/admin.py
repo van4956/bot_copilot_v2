@@ -303,18 +303,26 @@ def format_sync_result(result: SyncResult) -> str:
     """Собирает понятный итог синхронизации без технических подробностей."""
     if result.total == 0:
         return "В книге пока нет рецептов."
-    if not result.updated and not result.changed and not result.deleted:
-        return "Все рецепты уже синхронизированы."
-    lines = [f"Синхронизация завершена. Обновлено рецептов: {result.updated}."]
+    had_work = any(
+        (result.created, result.updated, result.changed, result.deleted)
+    )
+    lines = [
+        "Синхронизация завершена."
+        if had_work else "Все рецепты уже синхронизированы.",
+        f"Новых переводов: {result.created}.",
+        f"Обновлено переводов: {result.updated}.",
+    ]
     if result.skipped:
         lines.append(f"Без изменений: {result.skipped}.")
     if result.changed:
         lines.append(
-            f"Изменены во время синхронизации: {result.changed}. "
-            "Нажмите «Синхронизировать 🔄» ещё раз."
+            f"Пропущено переводов из-за изменения оригинала: {result.changed}."
+            " Нажмите «Синхронизировать 🔄» ещё раз."
         )
     if result.deleted:
-        lines.append(f"Удалены во время синхронизации: {result.deleted}.")
+        lines.append(
+            f"Пропущено переводов из-за удаления оригинала: {result.deleted}."
+        )
     return "\n".join(lines)
 
 

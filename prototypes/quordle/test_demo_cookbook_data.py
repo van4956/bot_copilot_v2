@@ -2,10 +2,13 @@
 
 import unittest
 from decimal import Decimal
+from re import findall
 
 from prototypes.quordle.demo_cookbook_data import (
     DEMO_AUTHOR,
+    DEMO_SEED,
     generate_demo_recipes,
+    seeded_demo_texts,
 )
 
 
@@ -47,3 +50,16 @@ class DemoCookbookDataTests(unittest.TestCase):
         for count in (9, 15):
             with self.subTest(count=count), self.assertRaises(ValueError):
                 generate_demo_recipes(0, count)
+
+    def test_standard_demo_descriptions_preserve_quantities(self) -> None:
+        """Стандартный набор локализован без потери цифр и разделения шагов."""
+        for recipe in generate_demo_recipes(DEMO_SEED):
+            with self.subTest(recipe=recipe.recipe_name):
+                texts = seeded_demo_texts(recipe)
+                self.assertEqual(set(texts), {"en", "es", "uk"})
+                expected = sorted(findall(r"\d+", recipe.description))
+                for locale in ("es", "uk"):
+                    name, description = texts[locale]
+                    self.assertLessEqual(len(name), 300)
+                    self.assertEqual(description.count("\n"), 1)
+                    self.assertEqual(sorted(findall(r"\d+", description)), expected)

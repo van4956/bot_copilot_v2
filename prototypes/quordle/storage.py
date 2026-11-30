@@ -105,6 +105,33 @@ class Storage:
             await connection.execute("select pg_advisory_xact_lock(52741368)")
             await connection.execute(SCHEMA)
 
+    async def refresh_test_ratings(self) -> int:
+        """Обновляет сохранённый рейтинг, не меняя историю и настройки."""
+        async with self.pool.acquire() as connection, connection.transaction():
+            if await connection.fetchval("select current_database()") != TEST_DATABASE:
+                raise RuntimeError("Пересчёт доступен только тестовой базе КВОРДЛИ.")
+            rows = await connection.fetch(
+                """
+                -- блокируем профили, чтобы не затереть результат нового хода
+                select user_id, game_data, rating, played
+                from quordle_players
+                where played > 0 or rating is not null
+                order by user_id
+                for update
+                """
+            )
+            updates = []
+            for row in rows:
+                stats = self.engine.stats(row["game_data"])
+                if (row["rating"], row["played"]) != (stats["score"], stats["played"]):
+                    updates.append((row["user_id"], stats["score"], stats["played"]))
+            if updates:
+                await connection.executemany(
+                    "update quordle_players set rating = $2, played = $3 where user_id = $1",
+                    updates,
+                )
+            return len(updates)
+
     @staticmethod
     def settings_state(row: asyncpg.Record) -> dict[str, Any]:
         """Преобразует настройки БД в формат интерфейса."""

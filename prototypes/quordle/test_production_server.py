@@ -1,7 +1,10 @@
 """Проверяет рабочую конфигурацию КВОРДЛИ без PostgreSQL и Telegram."""
 
 import asyncio
+import copy
 import unittest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -190,6 +193,117 @@ class RuntimeTest(unittest.IsolatedAsyncioTestCase):
                         await runner.cleanup()
                     pool.__aexit__.assert_awaited_once()
                     bot_class.return_value.__aexit__.assert_awaited_once()
+
+
+class RatingCommandTest(unittest.IsolatedAsyncioTestCase):
+    """Проверяет миграцию рейтинга на синтетических историях без PostgreSQL."""
+
+    def setUp(self) -> None:
+        """Подменяет таблицу с транзакционным откатом и порционным обходом."""
+        answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
+        win = {"day": "2026-01-01", "answers": answers, "guesses": answers}
+        self.rows = {
+            i: {
+                "user_id": i, "game_data": {"history": [win] * 5},
+                "rating": 10000, "played": 5, "revision": 7,
+                "reminders_enabled": True, "timezone_name": "Europe/Moscow",
+            } for i in (1, 2, 3)
+        }
+        self.rows[1]["game_data"] = {}
+        self.rows[1].update(rating=None, played=0)
+        self.rows[3].update(rating=None, played=0)
+        self.conn = MagicMock()
+        self.conn.transaction.side_effect = self.transaction
+        self.conn.fetch = AsyncMock(side_effect=self.fetch)
+        self.conn.execute = AsyncMock(side_effect=self.execute)
+        self.pool = MagicMock()
+        self.pool.acquire.return_value.__aenter__.return_value = self.conn
+        patcher = patch.object(prod, "check_database", new_callable=AsyncMock)
+        self.check = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.engine = prod.QuordleEngine()
+
+    @asynccontextmanager
+    async def transaction(
+        self, *, isolation: str, readonly: bool
+    ) -> AsyncIterator[None]:
+        """Возвращает таблицу в исходное состояние при любой ошибке."""
+        self.assertEqual(isolation, "repeatable_read")
+        saved = copy.deepcopy(self.rows)
+        self.readonly = readonly
+        try:
+            yield
+        except BaseException:
+            self.rows = saved
+            raise
+
+    async def fetch(self, sql: str, after: int | None, limit: int) -> list:
+        """Воспроизводит только чтение одной страницы в порядке ключей."""
+        self.assertIn("from public.quordle_players", sql)
+        self.assertIn("order by user_id limit $2", sql)
+        return [
+            row for uid, row in sorted(self.rows.items())
+            if after is None or uid > after
+        ][:limit]
+
+    async def execute(self, sql: str, *args: tuple) -> str:
+        """Разрешает только блокировку и обновление двух производных полей."""
+        self.assertFalse(self.readonly)
+        if not args:
+            self.assertIn(sql, {
+                "set local lock_timeout = '5s'",
+                "lock table public.quordle_players in share row exclusive mode",
+            })
+            return ""
+        self.assertEqual(
+            sql.split("set", 1)[1].split("from", 1)[0].strip(),
+            "rating = c.rating, played = c.played",
+        )
+        for uid, rating, played in zip(*args):
+            self.rows[uid].update(rating=rating, played=played)
+        return f"UPDATE {len(args[0])}"
+
+    async def test_apply_verify_and_repeat(self) -> None:
+        """Находит старую шкалу и нулевой кеш, второй запуск ничего не пишет."""
+        initial = copy.deepcopy(self.rows)
+        with patch.object(prod, "RATING_BATCH", 1):
+            check = await prod.reconcile_ratings(self.pool, self.engine, apply=False)
+            self.assertEqual(check, dict(profiles=3, mismatches=2, updated=0, remaining=2))
+            self.assertEqual(self.rows, initial)
+            self.conn.execute.assert_not_awaited()
+            applied = await prod.reconcile_ratings(self.pool, self.engine, apply=True)
+            self.assertEqual(applied, dict(profiles=3, mismatches=2, updated=2, remaining=0))
+            for uid in (2, 3):
+                initial[uid].update(rating=114, played=5)
+            self.assertEqual(self.rows, initial)
+            again = await prod.reconcile_ratings(self.pool, self.engine, apply=True)
+            self.assertEqual(again, dict(profiles=3, mismatches=0, updated=0, remaining=0))
+        self.check.assert_awaited_with(self.pool)
+
+    async def test_bad_profile_rolls_back_previous_batch(self) -> None:
+        """Отсутствующая история с ненулевым кешем прерывает всю транзакцию."""
+        self.rows[3].update(game_data={}, rating=999)
+        initial = copy.deepcopy(self.rows)
+        with patch.object(prod, "RATING_BATCH", 1), self.assertRaises(ValueError):
+            await prod.reconcile_ratings(self.pool, self.engine, apply=True)
+        self.assertEqual(self.rows, initial)
+
+    async def test_failed_verification_rolls_back(self) -> None:
+        """Недостоверный ответ хранилища не приводит к частичному пересчёту."""
+        initial = copy.deepcopy(self.rows)
+        self.conn.execute.side_effect = lambda sql, *args: (
+            f"UPDATE {len(args[0])}" if args else ""
+        )
+        with self.assertRaisesRegex(RuntimeError, "сверка"):
+            await prod.reconcile_ratings(self.pool, self.engine, apply=True)
+        self.assertEqual(self.rows, initial)
+
+    async def test_guard_precedes_profile_access(self) -> None:
+        """Остановка охранной проверки запрещает даже чтение снимков."""
+        self.check.side_effect = RuntimeError("wrong database")
+        with self.assertRaises(RuntimeError):
+            await prod.reconcile_ratings(self.pool, self.engine, apply=True)
+        self.pool.acquire.assert_not_called()
 
 
 if __name__ == "__main__":

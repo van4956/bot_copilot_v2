@@ -1,4 +1,4 @@
-"""Готовит двуязычные учебные рецепты без сети и базы данных."""
+"""Готовит учебные рецепты и готовые переводы без сети и базы данных."""
 
 from dataclasses import dataclass
 from decimal import Decimal
@@ -22,6 +22,7 @@ class DemoRecipe:
 _Variant = tuple[str, str, str, str]
 _Dish = tuple[str, str, str, str, tuple[_Variant, _Variant]]
 DEMO_AUTHOR = "Тестовая кухня (синтетический автор)"
+DEMO_SEED = 20261122
 
 _DISHES: tuple[_Dish, ...] = (
     (
@@ -260,3 +261,138 @@ def generate_demo_recipes(seed: int, count: int = 12) -> list[DemoRecipe]:
             image=image,
         ))
     return recipes
+
+
+# Дополнительные переводы двенадцати блюд из стандартного набора DEMO_SEED.
+_DEMO_TEXTS: dict[str, tuple[str, str, str, str]] = {
+    "Кускус с курагой": (
+        "Cuscús con orejones",
+        "Vierte 170 ml de caldo caliente sobre 140 g de cuscús. "
+        "Tapa durante 5 minutos y luego separa los granos con un tenedor.\n"
+        "Pica 40 g de orejones y mézclalos con el cuscús.",
+        "Кускус із курагою",
+        "Залийте 140 г кускусу 170 мл гарячого бульйону. "
+        "Накрийте на 5 хвилин, потім розпушіть виделкою.\n"
+        "Наріжте 40 г кураги й змішайте з кускусом.",
+    ),
+    "Омлет с зеленью": (
+        "Tortilla con hierbas",
+        "Bate tres huevos con dos cucharadas de leche. Vierte la mezcla "
+        "en una sartén engrasada, tapa y cocina hasta que cuaje.\n"
+        "Añade perejil y eneldo picados y dobla la tortilla por la mitad.",
+        "Омлет із зеленню",
+        "Збийте три яйця з двома ложками молока. Вилийте на змащену "
+        "олію пательню й готуйте під кришкою, доки омлет не схопиться.\n"
+        "Додайте посічені петрушку та кріп і складіть омлет навпіл.",
+    ),
+    "Печёный картофель с чесночным йогуртом": (
+        "Patatas asadas con yogur al ajo",
+        "Corta 450 g de patatas en gajos y añade una cucharada de aceite "
+        "y sal. Hornea a 200 °C durante 35–40 minutos y dales la vuelta una vez.\n"
+        "Mezcla 80 g de yogur con ajo y sírvelo aparte.",
+        "Печена картопля з часниковим йогуртом",
+        "Наріжте 450 г картоплі часточками, додайте ложку олії та сіль. "
+        "Запікайте при 200 °C протягом 35–40 хвилин, один раз переверніть.\n"
+        "Змішайте 80 г йогурту з часником і подайте окремо.",
+    ),
+    "Оладьи из кабачка с укропным соусом": (
+        "Tortitas de calabacín con salsa de eneldo",
+        "Ralla 250 g de calabacín y escúrrelo bien. Mézclalo con un huevo y "
+        "40 g de harina. Fríe tortitas pequeñas 3–4 minutos por cada lado.\n"
+        "Mezcla 60 g de yogur con eneldo y sirve la salsa con las tortitas.",
+        "Кабачкові оладки з кроповим соусом",
+        "Натріть і відіжміть 250 г кабачка. Змішайте з яйцем і 40 г борошна. "
+        "Смажте невеликі оладки по 3–4 хвилини з кожного боку.\n"
+        "Змішайте 60 г йогурту з кропом і подайте до оладок.",
+    ),
+    "Овсянка с яблоком и корицей": (
+        "Gachas de avena con manzana y canela",
+        "Vierte 320 ml de leche sobre 80 g de copos de avena. Cocina "
+        "a fuego bajo durante 6–8 minutos, removiendo.\n"
+        "Incorpora una manzana rallada y una pizca de canela.",
+        "Вівсянка з яблуком і корицею",
+        "Залийте 80 г вівсяних пластівців 320 мл молока. Варіть 6–8 хвилин "
+        "на слабкому вогні, помішуючи.\n"
+        "Вмішайте терте яблуко й дрібку кориці.",
+    ),
+    "Тыквенный суп с семечками": (
+        "Sopa de calabaza con pipas",
+        "Trocea 400 g de calabaza y una cebolla. Cuécelas en 400 ml de "
+        "caldo durante 20 minutos, hasta que estén tiernas, y luego tritura.\n"
+        "Tuesta una cucharada de pipas de calabaza y espolvoréalas sobre cada ración.",
+        "Гарбузовий суп із насінням",
+        "Наріжте 400 г гарбуза й одну цибулину. Варіть у 400 мл бульйону "
+        "20 хвилин до м'якості, потім подрібніть блендером.\n"
+        "Підсушіть ложку гарбузового насіння й посипте кожну порцію.",
+    ),
+    "Фасолевый паштет с лимоном": (
+        "Paté de alubias blancas con limón",
+        "Enjuaga 220 g de alubias blancas en conserva. Tritúralas con una "
+        "cucharada de aceite, una de agua y una pizca de sal.\n"
+        "Añade una cucharada de zumo de limón y un poco de ralladura.",
+        "Паштет із білої квасолі з лимоном",
+        "Промийте 220 г консервованої білої квасолі. Подрібніть її з "
+        "ложкою олії, ложкою води та дрібкою солі.\n"
+        "Додайте ложку лимонного соку й трохи цедри.",
+    ),
+    "Рис с овощами и горошком": (
+        "Arroz con verduras y guisantes",
+        "Cuece 150 g de arroz. Corta una zanahoria y un pimiento dulce en "
+        "dados pequeños, fríelos en aceite durante 6 minutos y mézclalos con el arroz.\n"
+        "Añade 60 g de guisantes congelados y calienta durante 4 minutos.",
+        "Рис з овочами й горошком",
+        "Зваріть 150 г рису. Наріжте моркву й солодкий перець дрібними кубиками, "
+        "смажте в олії 6 хвилин і змішайте з рисом.\n"
+        "Додайте 60 г замороженого горошку й прогрійте 4 хвилини.",
+    ),
+    "Творожный крем с малиной": (
+        "Crema de requesón con frambuesas",
+        "Tritura 200 g de requesón con 60 g de yogur hasta obtener "
+        "una crema lisa. Repártela en dos tazas.\n"
+        "Machaca medio puñado de frambuesas y ponlas encima junto con bayas enteras.",
+        "Крем із кисломолочного сиру з малиною",
+        "Збийте блендером 200 г кисломолочного сиру з 60 г йогурту "
+        "до однорідності. Розкладіть крем у дві чашки.\n"
+        "Розімніть половину жмені малини й викладіть зверху разом із цілими ягодами.",
+    ),
+    "Чечевичная похлёбка со шпинатом": (
+        "Guiso de lentejas con espinacas",
+        "Enjuaga 140 g de lentejas rojas. Añade una zanahoria troceada, "
+        "400 ml de agua y sal. Cocina a fuego lento durante 18–20 minutos.\n"
+        "Añade un puñado de espinacas y cocina hasta que se ablanden.",
+        "Сочевична юшка зі шпинатом",
+        "Промийте 140 г червоної сочевиці. Додайте нарізану моркву, "
+        "400 мл води й сіль. Тушкуйте 18–20 хвилин.\n"
+        "Додайте жменю шпинату й прогрійте до м'якості.",
+    ),
+    "Гречка с грибами и укропом": (
+        "Trigo sarraceno con champiñones y eneldo",
+        "Cuece 150 g de trigo sarraceno en 300 ml de agua. Fríe 180 g de "
+        "champiñones laminados en una cucharada de aceite y mézclalos con el trigo.\n"
+        "Retira del fuego y añade eneldo picado.",
+        "Гречка з грибами й кропом",
+        "Зваріть 150 г гречки в 300 мл води. Підсмажте 180 г нарізаних "
+        "печериць у ложці олії та змішайте з крупою.\n"
+        "Зніміть із вогню й додайте посічений кріп.",
+    ),
+    "Полента с вялеными томатами": (
+        "Polenta con tomates secos",
+        "Echa 80 g de polenta instantánea en 350 ml de agua hirviendo "
+        "con sal. Cocina durante 5 minutos, removiendo sin parar.\n"
+        "Corta tres tomates secos y colócalos encima.",
+        "Полента з в'яленими помідорами",
+        "Всипте 80 г поленти швидкого приготування в 350 мл киплячої "
+        "підсоленої води. Варіть 5 хвилин, постійно помішуючи.\n"
+        "Наріжте три в'ялені помідори й викладіть зверху.",
+    ),
+}
+
+
+def seeded_demo_texts(recipe: DemoRecipe) -> dict[str, tuple[str, str]]:
+    """Возвращает название и описание на трёх языках стандартного набора."""
+    name_es, description_es, name_uk, description_uk = _DEMO_TEXTS[recipe.recipe_name]
+    return {
+        "en": (recipe.recipe_name_en, recipe.description_en),
+        "es": (name_es, description_es),
+        "uk": (name_uk, description_uk),
+    }

@@ -282,6 +282,8 @@ async def run(origin: str, port: int, preview: bool) -> None:
                 """Проверяет личность бота и завершает обработчик уведомлений."""
                 async with Bot(token=token) as bot:
                     await verify_test_bot(bot, expected)
+                    updated = await storage.refresh_test_ratings()
+                    LOGGER.info("Обновлено тестовых рейтингов КВОРДЛИ: %d.", updated)
                     worker = asyncio.create_task(notify_players(storage, bot, origin, allowed))
                     try:
                         yield

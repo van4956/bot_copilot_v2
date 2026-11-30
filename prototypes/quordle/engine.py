@@ -20,6 +20,8 @@ from prototypes.wordli.engine import (
 BOARD_COUNT = 4
 MAX_ATTEMPTS = 9
 MIN_RATED_GAMES = 5
+# 439 идеальных партий по 45 очков; эталон не зависит от размера словаря.
+RATING_REFERENCE_POINTS = 19_755
 Profile = dict[str, Any]
 Record = dict[str, Any]
 
@@ -56,17 +58,18 @@ def _answer_revealed(status: str, solved: bool) -> bool:
 
 
 def _points(status: str, solved: int, attempts: int) -> int | None:
-    """Оценивает только завершённую партию."""
+    """Начисляет по пять за слово и за сэкономленный при победе ход."""
     if status == "won":
-        return 60 + 8 * (MAX_ATTEMPTS - attempts)
-    return 10 * solved if status == "lost" else None
+        return 5 * (solved + MAX_ATTEMPTS - attempts)
+    return 5 * solved if status == "lost" else None
 
 
 def _rating(points: int, played: int) -> int | None:
-    """Округляет до целого только окончательный рейтинг."""
+    """Переводит сумму очков в рейтинг без потолка и округляет один раз."""
     if played < MIN_RATED_GAMES:
         return None
-    return (200 * points + played) // (2 * played)
+    scaled = points * 10_000
+    return (scaled + RATING_REFERENCE_POINTS // 2) // RATING_REFERENCE_POINTS
 
 
 class QuordleEngine:

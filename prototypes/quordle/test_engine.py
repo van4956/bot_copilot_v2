@@ -7,7 +7,7 @@ from copy import deepcopy
 from datetime import date, timedelta
 from unittest.mock import patch
 
-from prototypes.quordle.engine import GameError, QuordleEngine
+from prototypes.quordle.engine import GameError, QuordleEngine, _rating
 from prototypes.wordli.engine import LocalGameEngine
 
 
@@ -56,6 +56,7 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual(view["expires_at"], "2026-11-22T00:00:00Z")
         self.assertEqual(len(set(self.answers_now)), 4)
         self.assertEqual(view["game"]["status"], "in_progress")
+        self.assertIsNone(view["game"]["result_score"])
         self.assertEqual(view["game"]["attempts"], 0)
         self.assertNotIn("history", view)
         self.assertNotIn("deck", view)
@@ -140,7 +141,7 @@ class QuordleEngineTest(unittest.TestCase):
         for _ in range(6):
             view = self.move("АРГОН")
         game = view["game"]
-        self.assertEqual((game["status"], game["result_score"]), ("lost", 30))
+        self.assertEqual((game["status"], game["result_score"]), ("lost", 15))
         self.assertEqual([b["answer"] for b in game["boards"]], answers)
         for answer in answers:
             self.assertTrue(self.engine.can_define(self.profile, answer, self.day))
@@ -187,24 +188,24 @@ class QuordleEngineTest(unittest.TestCase):
             engine.submit(first, answer, self.day)
         for _ in range(7):
             view = engine.submit(first, answers[0], self.day)
-        self.assertEqual(view["game"]["result_score"], 20)
+        self.assertEqual(view["game"]["result_score"], 10)
         self.assertEqual(engine.public_state(second, self.day), other)
 
     def test_rating_distribution_and_delta(self) -> None:
         """Проверяет шкалу побед, накопление очков и порог пяти партий."""
-        for number, attempts in enumerate(range(4, 10), 1):
+        for number, points in enumerate((45, 40, 35, 30, 25, 20), start=1):
             if number > 1:
                 self.engine.next_game(self.profile, self.day)
-            view = self.solve(attempts)
-            self.assertEqual(view["game"]["result_score"], 60 + 8 * (9 - attempts))
+            view = self.solve(attempts=number + 3)
+            self.assertEqual(view["game"]["result_score"], points)
             if number < 5:
                 self.assertIsNone(view["stats"]["score"])
             if number == 5:
-                self.assertEqual(view["stats"]["score"], 8400)
+                self.assertEqual(view["stats"]["score"], 89)
                 self.assertIsNone(view["stats"]["score_delta"])
         stats = view["stats"]
-        self.assertEqual(stats["score"], 8000)
-        self.assertEqual(stats["score_delta"], -400)
+        self.assertEqual(stats["score"], 99)
+        self.assertEqual(stats["score_delta"], 10)
         self.assertEqual(stats["distribution"], [1] * 6)
         self.assertEqual((stats["win_streak"], stats["max_streak"]), (6, 6))
         self.assertEqual(stats["average"], 6.5)
@@ -212,18 +213,42 @@ class QuordleEngineTest(unittest.TestCase):
         self.move(self.answers_now[0])
         for _ in range(8):
             view = self.move("АРГОН")
-        self.assertEqual(view["stats"]["score"], 7000)
+        self.assertEqual(view["game"]["result_score"], 5)
+        self.assertEqual(view["stats"]["score"], 101)
+        self.assertEqual(view["stats"]["score_delta"], 2)
         self.assertEqual(view["stats"]["win_streak"], 0)
         self.engine.next_game(self.profile, self.day)
         for _ in range(9):
             view = self.move("АРГОН")
         self.assertEqual(view["game"]["result_score"], 0)
-        self.assertEqual(view["stats"]["score"], 6125)
+        self.assertEqual(view["stats"]["score"], 101)
+        self.assertIsNone(view["stats"]["score_delta"])
         self.assertEqual(view["game"]["solved"], 0)
         for board in view["game"]["boards"]:
             self.assertTrue(
                 self.engine.can_define(self.profile, board["answer"], self.day)
             )
+
+    def test_rating_uses_fixed_reference_without_ceiling(self) -> None:
+        """Полный идеальный круг даёт 10 000, второй не упирается в потолок."""
+        for wins, expected in (
+            (219, 4989), (220, 5011), (439, 10_000),
+            (440, 10_023), (878, 20_000),
+        ):
+            with self.subTest(wins=wins):
+                self.assertEqual(_rating(wins * 45, wins), expected)
+
+    def test_rating_rounds_accumulated_points_only(self) -> None:
+        """Пять результатов по пять очков дают 13 рейтинга, а не 5 × 3."""
+        for number in range(5):
+            if number:
+                self.engine.next_game(self.profile, self.day)
+            self.move(self.answers_now[0])
+            for _ in range(8):
+                view = self.move("АРГОН")
+            self.assertEqual(view["game"]["result_score"], 5)
+        self.assertEqual(view["stats"]["score"], 13)
+        self.assertIsNone(view["stats"]["score_delta"])
 
     def test_cycle_and_utc_expiry_keep_word_progress(self) -> None:
         """Просрочка не проигрыш; новый полный цикл не обнуляет историю."""

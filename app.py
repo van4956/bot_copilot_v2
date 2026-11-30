@@ -31,6 +31,7 @@ from config_data.config import (
     validate_wordli_url,
 )
 from database.models import Base
+from database.orm_cookbook_translations import orm_copy_legacy_english_translations
 from database.orm_users import orm_get_locale
 from middlewares import counter, db, locale, throttle
 
@@ -237,6 +238,9 @@ async def main(config: Config | None = None) -> None:
                     raise RuntimeError(
                         "Схема БД не готова: примените проверенную миграцию"
                     )
+        if config.test_mode:
+            async with sessions() as session:
+                await orm_copy_legacy_english_translations(session)
         async with aiohttp.ClientSession() as http:
             bot.http_session = http
             identity = await bot.get_me()

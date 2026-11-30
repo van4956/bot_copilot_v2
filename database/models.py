@@ -3,7 +3,8 @@
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger, DateTime, Float, ForeignKey, Integer, String, Text, func,
+    BigInteger, CheckConstraint, DateTime, Float, ForeignKey, Integer, String,
+    Text, func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -50,7 +51,7 @@ class Cookbook(Base):
 
 
 class CookbookEnglish(Base):
-    """Английские тексты рецепта с версией русского оригинала."""
+    """Прежняя таблица английских переводов для переноса без повторного GPT."""
 
     __tablename__ = "cookbook_en"
 
@@ -59,6 +60,29 @@ class CookbookEnglish(Base):
         primary_key=True,
         autoincrement=False,
     )
+    recipe_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    source_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
+class CookbookTranslation(Base):
+    """Перевод на один язык с версией русского оригинала."""
+
+    __tablename__ = "cookbook_translations"
+    __table_args__ = (
+        CheckConstraint(
+            "locale in ('en', 'es', 'uk')",
+            name="ck_cookbook_translation_locale",
+        ),
+    )
+
+    recipe_id: Mapped[int] = mapped_column(
+        ForeignKey("cookbook.recipe_id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    )
+    locale: Mapped[str] = mapped_column(String(2), primary_key=True)
     recipe_name: Mapped[str] = mapped_column(String(300), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     source_hash: Mapped[str] = mapped_column(String(64), nullable=False)

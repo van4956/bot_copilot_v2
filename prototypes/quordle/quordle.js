@@ -11,7 +11,10 @@
   };
   const sectionNames = ['game', 'stats', 'settings', 'rules', 'formula', 'leaderboard', 'summary', 'closed', 'exhausted'];
   const names = ['верхнее левое', 'верхнее правое', 'нижнее левое', 'нижнее правое'];
-  const colors = {correct: 'на месте', present: 'есть', absent: 'нет', '': 'неизвестно'};
+  const colors = {
+    correct: 'на месте', present: 'есть', absent: 'нет',
+    closed: 'поле уже отгадано', '': 'неизвестно',
+  };
   const priority = {'': 0, absent: 1, present: 2, correct: 3};
   const statDecimal = new Intl.NumberFormat('ru-RU', {
     minimumFractionDigits: 1, maximumFractionDigits: 1,
@@ -171,10 +174,17 @@
     }
     drawActionKeys();
   }
-  function drawKeys(boards) {
+  function playedLetters(boards) {
+    const letters = new Set();
+    for (const board of boards)
+      for (const row of board.rows)
+        for (const letter of row.word) letters.add(letter);
+    return letters;
+  }
+  function drawKeys(boards, played = playedLetters(boards)) {
     for (const [letter, {btn, sectors}] of keyElements) {
-      // После закрытия поля сервер сохраняет подсказки последнего принятого им хода.
-      const parts = boards.map(b => b.keyboard?.[letter] || '');
+      // Серый закрытого поля дополняет, но не заменяет сохранённые подсказки.
+      const parts = boards.map(b => b.keyboard?.[letter] || (b.solved && played.has(letter) ? 'closed' : ''));
       const lightParts = parts.filter(p => p === 'present' || p === 'correct').length;
       btn.dataset.ink = lightParts === 4 ? 'dark' : lightParts ? 'mixed' : 'light';
       Array.from(sectors.children).forEach((part, i) => { part.dataset.color = parts[i]; });
@@ -236,6 +246,7 @@
   }
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function reveal(before, after) {
+    const played = playedLetters(before.boards);
     const views = before.boards.map(b => ({solved: b.solved, keyboard: {...b.keyboard}}));
     const rows = $('boards').querySelectorAll('.quad');
     for (let col = 0; col < 5; col++) {
@@ -249,9 +260,10 @@
           if (!noMotion.matches) tile.animate?.([{transform:'scaleY(.3)'},{transform:'scaleY(1)'}], 160);
         }
         const letter = move.word[col], color = move.states[col], old = views[i].keyboard[letter] || '';
+        played.add(letter);
         if (priority[color] > priority[old]) views[i].keyboard[letter] = color;
       });
-      drawKeys(views);
+      drawKeys(views, played);
       if (!noMotion.matches) await sleep(95);
     }
   }

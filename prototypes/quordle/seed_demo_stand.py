@@ -8,30 +8,33 @@ import re
 import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from pathlib import Path
 from typing import Any
 
 import asyncpg
 from dotenv import dotenv_values
 from sqlalchemy import insert, select
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from config_data.config import ROOT, Config
-from database.models import Cookbook, CookbookEnglish, Users
+from database.models import Cookbook, CookbookTranslation, Users
 from database.orm_cookbook_translations import recipe_source_hash
 from prototypes.wordli.engine import LocalGameEngine
 from prototypes.wordli.storage import WordliStorage, profiles_table, settings_table
 
 from .demo_bot import DemoError, load_test_identity
-from .demo_cookbook_data import DEMO_AUTHOR, generate_demo_recipes
+from .demo_cookbook_data import (
+    DEMO_AUTHOR,
+    DEMO_SEED,
+    generate_demo_recipes,
+    seeded_demo_texts,
+)
 from .demo_histories import make_quordle_profile, make_wordli_profile
+from .demo_recipes import local_sqlite
 from .engine import QuordleEngine
 from .full_test_bot import load_isolated_config
 from .server import PG_FILE, initialise_connection
 from .storage import TEST_DATABASE, Storage
 
-SEED = 20261122
+SEED = DEMO_SEED
 ID_BASE = 4_450_112_200_000_000
 ALIASES = (
     "Астра", "Бриз", "Вега", "Гранит", "Дюна", "Зефир", "Искра", "Кедр",
@@ -63,22 +66,6 @@ def demo_players() -> list[DemoPlayer]:
     ]
 
 
-def local_sqlite(config: Config) -> str:
-    """Разрешает только существующую локальную SQLite тестового Copilot."""
-    url = make_url(config.database_url)
-    folder = (ROOT / "local_testing/data").resolve()
-    path = Path(url.database or "").resolve()
-    if (
-        not config.test_mode
-        or url.drivername != "sqlite+aiosqlite"
-        or url.query
-        or folder not in path.parents
-        or not path.is_file()
-    ):
-        raise DemoError("Для фикстур нужна существующая локальная тестовая SQLite.")
-    return config.database_url
-
-
 async def add_recipes(session: AsyncSession) -> int:
     """Добавляет новые учебные рецепты с переводами, не заменяя старые."""
     present = set(await session.scalars(
@@ -94,12 +81,15 @@ async def add_recipes(session: AsyncSession) -> int:
         )
         session.add(recipe)
         await session.flush()
-        session.add(CookbookEnglish(
-            recipe_id=recipe.recipe_id, recipe_name=item.recipe_name_en,
-            description=item.description_en,
-            source_hash=recipe_source_hash(item.recipe_name, item.description),
-            model="local-random-demo",
-        ))
+        source_hash = recipe_source_hash(item.recipe_name, item.description)
+        session.add_all(
+            CookbookTranslation(
+                recipe_id=recipe.recipe_id, locale=locale, recipe_name=title,
+                description=description, source_hash=source_hash,
+                model="local-random-demo",
+            )
+            for locale, (title, description) in seeded_demo_texts(item).items()
+        )
     return len(missing)
 
 
@@ -112,6 +102,10 @@ async def seed_sqlite(
     rules = LocalGameEngine()
     counts = dict(recipes=0, users=0, wordli_profiles=0, wordli_games=0)
     try:
+        async with engine.begin() as connection:
+            await connection.run_sync(
+                CookbookTranslation.__table__.create, checkfirst=True
+            )
         async with sessions() as session, session.begin():
             for player in players:
                 user = await session.get(Users, player.user_id)

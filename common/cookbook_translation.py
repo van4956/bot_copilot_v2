@@ -13,9 +13,10 @@ MAX_RESPONSE_BYTES = 65_536
 MAX_NAME_LENGTH = 300
 MAX_DESCRIPTION_LENGTH = 12_000
 REQUEST_TIMEOUT = 60
+_TARGET_LANGUAGES = {"en": "English", "es": "Spanish", "uk": "Ukrainian"}
 
 _INSTRUCTIONS = (
-    "Translate this Russian cookbook recipe into natural English. "
+    "Translate this Russian cookbook recipe directly into natural {language}. "
     "Return only the requested JSON fields. Translate the recipe name and "
     "description faithfully. Preserve every ingredient, quantity, numeral, "
     "temperature, cooking time, step, order, and paragraph or line break. "
@@ -43,11 +44,19 @@ class RecipeTranslation:
     description: str
 
 
-def _request_payload(recipe_name: str, description: str) -> dict[str, Any]:
+def _request_payload(
+    recipe_name: str, description: str, target_locale: str,
+) -> dict[str, Any]:
     """Формирует строгий текстовый запрос без истории и инструментов."""
+    if (
+        not isinstance(target_locale, str)
+        or target_locale not in _TARGET_LANGUAGES
+    ):
+        raise TranslationError("Неподдерживаемый язык перевода рецепта.")
+    language = _TARGET_LANGUAGES[target_locale]
     return {
         "model": MODEL,
-        "instructions": _INSTRUCTIONS,
+        "instructions": _INSTRUCTIONS.format(language=language),
         "input": json.dumps(
             {"recipe_name": recipe_name, "description": description},
             ensure_ascii=False,
@@ -153,8 +162,9 @@ async def translate_recipe(
     *,
     api_key: str,
     http_session: ClientSession,
+    target_locale: str = "en",
 ) -> RecipeTranslation:
-    """Переводит один рецепт одним запросом, не повторяя его при сбое."""
+    """Переводит оригинал напрямую на EN, ES или UK одним запросом."""
     if (
         not isinstance(api_key, str)
         or not api_key.strip()
@@ -170,11 +180,12 @@ async def translate_recipe(
         or len(description) > 4000
     ):
         raise TranslationError("Некорректный исходный текст рецепта.")
+    payload = _request_payload(recipe_name, description, target_locale)
     try:
         async with http_session.post(
             API_URL,
             headers={"Authorization": f"Bearer {api_key}"},
-            json=_request_payload(recipe_name, description),
+            json=payload,
             timeout=ClientTimeout(total=REQUEST_TIMEOUT),
             allow_redirects=False,
         ) as response:

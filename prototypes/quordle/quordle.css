@@ -487,21 +487,37 @@ button:focus-visible {
 
 .rules-content.formula-content {
   display: grid;
-  gap: 24px;
+  gap: 21px;
   padding: 24px 20px;
   font-size: 16px;
   line-height: 1.45;
 }
+.formula-section { display: grid; gap: 14px; min-width: 0; }
+.formula-section + .formula-section { padding-top: 20px; border-top: 1px solid var(--line); }
 .rules-content.formula-content h2 { margin: 0; font-size: 22px; font-weight: 400; line-height: 1.3; }
-.formula-content h3 { margin: 0; font-size: 16px; font-weight: 400; line-height: 1.45; }
-.formula-content ul { margin: 11px 0 0; padding-left: 17px; }
-.formula-content li { padding-left: 1px; }
-.formula-content li + li { margin-top: 6px; }
-.formula-content b { font-weight: 500; }
-.formula-quality { display: inline-block; width: auto; height: 2.2em; vertical-align: middle; }
-.formula-content .formula-note { margin: 0; color: #b7b7b7; font-size: 13px; line-height: 1.45; }
-.score-formula { margin-top: 15px; min-width: 0; padding: 16px 8px; border-radius: 12px; background: #ffffff09; text-align: center; }
-.score-formula img { display: block; width: 100%; height: auto; max-width: 520px; margin: 0 auto; }
+.formula-content .formula-section p { margin: 0; color: var(--text); font-size: 0.9375em; }
+.formula-awards { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.formula-awards li { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 10px; }
+.formula-awards strong { color: var(--yellow); font-size: 1.3em; }
+.formula-examples, .formula-equation { margin: 0; border-radius: 12px; background: #ffffff09; }
+.formula-examples { display: grid; gap: 8px; padding: 12px 13px; font-size: 0.875em; }
+.formula-examples > div { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 8px; }
+.formula-examples dd { margin: 0; font-weight: 700; }
+.formula-equation {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 12px 6px;
+  font-size: 0.9375em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.formula-fraction { display: inline-grid; max-width: 100%; }
+.formula-fraction > :first-child { padding: 0 4px 3px; border-bottom: 1px solid #929292; }
+.formula-fraction > :last-child { padding-top: 3px; }
+.formula-content .formula-section .formula-note { color: var(--muted); font-size: 0.8125em; }
 
 .leaderboard-content { padding: 20px 15px; border-radius: 24px; background: var(--surface); }
 .leaderboard-status { margin: 0 0 15px; color: var(--muted); font-size: 14px; line-height: 1.5; }
@@ -801,8 +817,7 @@ button:focus-visible {
   .progress-word { font-size: 11px; }
   .summary-title { font-size: 27px; }
   .rules-content.formula-content { padding: 23px 10px; font-size: 15px; }
-  .formula-content h3 { font-size: 15px; }
-  .formula-content .formula-note { font-size: 12px; }
+  .formula-equation { column-gap: 6px; padding-inline: 4px; font-size: clamp(12px, 4vw, 14px); }
   .leaderboard-content { padding-right: 9px; padding-left: 9px; }
   .leaderboard-table { font-size: 13px; }
   .leaderboard-table td, .leaderboard-table th { padding-right: 5px; padding-left: 5px; }
@@ -883,7 +898,8 @@ body[data-screen="game"] .app-shell {
 .key-sectors { inset: 0; position: absolute; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; z-index: -1; pointer-events: none; }
 .key-sectors i[data-color=correct] { background: var(--yellow); }
 .key-sectors i[data-color=present] { background: var(--white); }
-.key-sectors i[data-color=absent] { background: var(--tile-absent); }
+.key-sectors i[data-color=absent],
+.key-sectors i[data-color=closed] { background: var(--tile-absent); }
 .key[data-ink="dark"] .key-letter { color: #262626; }
 .key[data-ink="mixed"] .key-letter { text-shadow: -1px -1px 0 #252525, 1px -1px 0 #252525, -1px 1px 0 #252525, 1px 1px 0 #252525; }
 .key:disabled { cursor: default; }
@@ -931,7 +947,6 @@ button.result-card:is(:active, :focus-visible, [aria-expanded="true"]) .result-w
 @media (max-width: 350px) {
   .result-marker { font-size: 20px; }
 }
-.score-formula { line-height: 1.45; font-variant-numeric: tabular-nums; }
 .leaderboard-label { text-overflow: ellipsis; }
 @media (max-height: 700px) {
   .screen--game .keyboard { margin-top: 18px; }

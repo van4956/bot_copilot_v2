@@ -139,7 +139,7 @@ async def _turn_page(
     callback: CallbackQuery, state: FSMContext,
     session: AsyncSession, direction: int,
 ) -> None:
-    """Перелистывает книгу с учётом удалений и устаревшего состояния."""
+    """Перелистывает книгу по кругу, учитывая устаревшее состояние."""
     if not isinstance(callback.message, Message):
         await callback.answer(_("Откройте книгу заново"))
         return
@@ -160,7 +160,7 @@ async def _turn_page(
         state_data = await state.get_data()
         saved = state_data.get("page", 1)
         current = normalize_page(saved, len(book))
-        page = normalize_page(current + direction, len(book))
+        page = (current - 1 + direction) % len(book) + 1
         recipe = book[page - 1]
         caption = format_recipe_caption(recipe)
         revision = _caption_revision(recipe, caption, locale)

@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.models import Cookbook, CookbookEnglish
+from database.models import Cookbook, CookbookEnglish, CookbookTranslation
 
 
 def _recipe_values(data: dict[str, Any]) -> dict[str, Any]:
@@ -61,9 +61,11 @@ async def orm_delete_recipe(session: AsyncSession, recipe_id: int) -> bool:
         result = await session.execute(
             delete(Cookbook).where(Cookbook.recipe_id == recipe_id)
         )
-        await session.execute(
-            delete(CookbookEnglish).where(CookbookEnglish.recipe_id == recipe_id)
-        )
+        # В локальной SQLite контроль внешних ключей может быть выключен.
+        for model in (CookbookTranslation, CookbookEnglish):
+            await session.execute(
+                delete(model).where(model.recipe_id == recipe_id)
+            )
         await session.commit()
     except BaseException:
         await session.rollback()

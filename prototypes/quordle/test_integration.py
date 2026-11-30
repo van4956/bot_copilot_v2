@@ -7,7 +7,7 @@ import json
 import os
 import time
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -77,6 +77,49 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             catalog.lookup.assert_called_once_with("ПАРУС")
             response = await client.get("/storage.py")
             self.assertEqual(response.status, 404)
+
+
+class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
+    """Проверяет пересчёт сохранённого тестового рейтинга."""
+
+    async def test_refresh_only_changed_rating(self) -> None:
+        """Пересчитывает прежнюю шкалу без записи истории и настроек."""
+        connection = MagicMock()
+        connection.fetchval = AsyncMock(return_value=TEST_DATABASE)
+        connection.executemany = AsyncMock()
+        pool = MagicMock()
+        pool.acquire.return_value.__aenter__.return_value = connection
+        answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
+        profile = {
+            "history": [
+                {"day": "2026-11-01", "answers": answers, "guesses": answers}
+                for _ in range(5)
+            ],
+        }
+        connection.fetch = AsyncMock(return_value=[
+            {"user_id": 1, "game_data": profile, "rating": 10000, "played": 5},
+            {"user_id": 2, "game_data": {}, "rating": None, "played": 0},
+        ])
+        storage = Storage(pool, QuordleEngine())
+        self.assertEqual(await storage.refresh_test_ratings(), 1)
+        connection.executemany.assert_awaited_once_with(
+            "update quordle_players set rating = $2, played = $3 where user_id = $1",
+            [(1, 114, 5)],
+        )
+        self.assertIn("for update", connection.fetch.await_args.args[0])
+
+    async def test_refresh_rejects_other_database(self) -> None:
+        """Не читает и не меняет профили за пределами тестовой базы."""
+        connection = MagicMock()
+        connection.fetchval = AsyncMock(return_value="other_database")
+        connection.fetch = AsyncMock()
+        connection.executemany = AsyncMock()
+        pool = MagicMock()
+        pool.acquire.return_value.__aenter__.return_value = connection
+        with self.assertRaises(RuntimeError):
+            await Storage(pool, QuordleEngine()).refresh_test_ratings()
+        connection.fetch.assert_not_awaited()
+        connection.executemany.assert_not_awaited()
 
 
 @unittest.skipUnless(
@@ -157,7 +200,7 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             )
         game = state["game"]
         self.assertEqual((game["status"], game["attempts"], game["solved"]), ("lost", 9, 3))
-        self.assertEqual(game["result_score"], 30)
+        self.assertEqual(game["result_score"], 15)
         self.assertEqual([len(x["rows"]) for x in game["boards"]], [1, 2, 3, 9])
         self.assertEqual(state["stats"]["played"], 1)
         self.assertEqual(state["stats"]["wins"], 0)

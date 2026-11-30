@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
 import logging
 import os
 import re
 from collections.abc import AsyncIterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from urllib.parse import parse_qsl, urlsplit
 
 import asyncpg
@@ -18,7 +21,7 @@ from aiohttp import web
 from prototypes.wordli.definitions import StaticDefinitionCatalog
 from prototypes.wordli.telegram_auth import MAX_TELEGRAM_USER_ID
 
-from .engine import QuordleEngine
+from .engine import BOARD_COUNT, MAX_ATTEMPTS, QuordleEngine
 from .server import create_app, initialise_connection, notify_players
 from .storage import Storage
 
@@ -30,6 +33,7 @@ COLUMNS = {
     "timezone_name": "text", "reminded_on": "date",
 }
 LOGGER = logging.getLogger(__name__)
+RATING_BATCH = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +189,112 @@ async def verify_bot(bot: Bot, config: ProductionConfig) -> None:
         raise RuntimeError("Telegram вернул другую личность бота.")
 
 
+def _validated_profile(row: asyncpg.Record) -> dict:
+    """Не допускает обнуления рейтинга из повреждённой или пропавшей истории."""
+    profile = row["game_data"]
+    if not isinstance(profile, dict):
+        raise ValueError("Некорректный снимок профиля.")
+    history = profile.get("history", [])
+    if not isinstance(history, list) or (
+        not history and (row["played"] != 0 or row["rating"] is not None)
+    ):
+        raise ValueError("История не соответствует сохранённому результату.")
+    for record in history:
+        if not isinstance(record, dict):
+            raise ValueError("Некорректная запись партии.")
+        day = record["day"]
+        answers, guesses = record["answers"], record["guesses"]
+        if (
+            not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
+            or not isinstance(answers, list) or len(answers) != BOARD_COUNT
+            or not isinstance(guesses, list) or len(guesses) > MAX_ATTEMPTS
+            or not all(isinstance(word, str) and len(word) == 5
+                       for word in (*answers, *guesses))
+            or len(set(answers)) != BOARD_COUNT
+        ):
+            raise ValueError("Некорректные исходные данные партии.")
+    return profile
+
+
+async def _rating_pass(
+    connection: asyncpg.Connection, engine: QuordleEngine, day: date,
+    *, apply: bool,
+) -> tuple[int, int]:
+    """Сверяет все профили порциями и при необходимости обновляет только кеш."""
+    profiles = mismatches = 0
+    cursor = None
+    while True:
+        rows = await connection.fetch(
+            """
+            select user_id, game_data, rating, played
+            from public.quordle_players
+            where $1::bigint is null or user_id > $1
+            order by user_id limit $2
+            """,
+            cursor, RATING_BATCH,
+        )
+        if not rows:
+            return profiles, mismatches
+        profiles += len(rows)
+        cursor = rows[-1]["user_id"]
+        changes = []
+        for row in rows:
+            stats = engine.stats(_validated_profile(row), day)
+            if (row["rating"], row["played"]) != (stats["score"], stats["played"]):
+                changes.append((row["user_id"], stats["score"], stats["played"]))
+        mismatches += len(changes)
+        if apply and changes:
+            result = await connection.execute(
+                """
+                update public.quordle_players as p
+                set rating = c.rating, played = c.played
+                from unnest($1::bigint[], $2::integer[], $3::integer[])
+                    as c(user_id, rating, played)
+                where p.user_id = c.user_id
+                """,
+                *zip(*changes),
+            )
+            if result != f"UPDATE {len(changes)}":
+                raise RuntimeError("Обновлены не все выбранные результаты.")
+
+
+async def reconcile_ratings(
+    pool: asyncpg.Pool, engine: QuordleEngine, *, apply: bool,
+) -> dict[str, int]:
+    """Атомарно сверяет рейтинг выделенной рабочей БД без обращения к Telegram."""
+    await check_database(pool)
+    day = datetime.now(timezone.utc).date()
+    async with pool.acquire() as conn, conn.transaction(
+        isolation="repeatable_read", readonly=not apply
+    ):
+        if apply:
+            # Не допускаем новые ходы между чтением истории и проверкой записи.
+            await conn.execute("set local lock_timeout = '5s'")
+            await conn.execute(
+                "lock table public.quordle_players in share row exclusive mode"
+            )
+        count, different = await _rating_pass(conn, engine, day, apply=apply)
+        if apply and different:
+            verified = await _rating_pass(conn, engine, day, apply=False)
+            if verified != (count, 0):
+                raise RuntimeError("Итоговая сверка рейтинга не прошла.")
+    return {
+        "profiles": count, "mismatches": different,
+        "updated": different if apply else 0, "remaining": 0 if apply else different,
+    }
+
+
+async def _rating_command(config: ProductionConfig, *, apply: bool) -> None:
+    """Печатает только агрегаты успешной сверки, без данных игроков."""
+    async with asyncpg.create_pool(
+        dsn=config.database_url, init=initialise_connection,
+        server_settings={"search_path": "pg_catalog,public,pg_temp"},
+        min_size=1, max_size=1, timeout=8, command_timeout=30,
+    ) as pool:
+        summary = await reconcile_ratings(pool, QuordleEngine(), apply=apply)
+    print(json.dumps(summary))
+
+
 async def create_production_app(config: ProductionConfig) -> web.Application:
     """Готовит API и управляет ресурсами на жизненном цикле aiohttp."""
     pool = asyncpg.create_pool(
@@ -220,16 +330,26 @@ async def create_production_app(config: ProductionConfig) -> web.Application:
     return app
 
 
-def main() -> int:
-    """Запускает только рабочий API, не выводя реквизиты при ошибках."""
+def main(argv: list[str] | None = None) -> int:
+    """Запускает API или явно выбранную разовую сверку без вывода реквизитов."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-ratings", action="store_true",
+                      help="только сверить сохранённый рейтинг с историей")
+    mode.add_argument("--refresh-ratings", action="store_true",
+                      help="пересчитать рейтинг и проверить до commit")
+    args = parser.parse_args(argv)
     try:
         config = load_config()
+        if args.check_ratings or args.refresh_ratings:
+            asyncio.run(_rating_command(config, apply=args.refresh_ratings))
+            return 0
         web.run_app(
             create_production_app(config), host="0.0.0.0", port=config.port,
             print=None, access_log=None,
         )
     except Exception as error:
-        LOGGER.error("КВОРДЛИ не запущена: %s.", type(error).__name__)
+        LOGGER.error("Операция КВОРДЛИ не выполнена: %s.", type(error).__name__)
         return 1
     return 0
 

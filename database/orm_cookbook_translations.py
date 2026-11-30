@@ -1,16 +1,22 @@
 """Локализованные рецепты и атомарная публикация переводов."""
 
+import json
 from dataclasses import dataclass
 from hashlib import sha256
-import json
+from itertools import groupby
 from typing import Iterable
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import and_, func, literal, select, update
+from sqlalchemy.dialects.postgresql import Insert as PgInsert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import Insert as SQLiteInsert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.models import Cookbook, CookbookEnglish
+from common.locales import normalize_locale
+from database.models import Cookbook, CookbookEnglish, CookbookTranslation
+
+TRANSLATION_LOCALES = ("en", "es", "uk")
 
 
 @dataclass(frozen=True)
@@ -21,6 +27,7 @@ class RecipeSource:
     recipe_name: str
     description: str
     source_hash: str
+    locale: str = "en"
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,7 @@ class TranslationPublishResult:
     saved: int = 0
     changed: int = 0
     deleted: int = 0
+    created: int = 0
 
 
 @dataclass(frozen=True)
@@ -63,58 +71,79 @@ def recipe_source_hash(recipe_name: str, description: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
-def _source(recipe: Cookbook) -> RecipeSource:
-    """Отделяет русский оригинал от изменяемого ORM-объекта."""
-    return RecipeSource(
-        recipe_id=recipe.recipe_id,
-        recipe_name=recipe.recipe_name,
-        description=recipe.description,
-        source_hash=recipe_source_hash(recipe.recipe_name, recipe.description),
+async def orm_translation_plan(
+    session: AsyncSession, locales: Iterable[str] = TRANSLATION_LOCALES
+) -> tuple[int, list[RecipeSource]]:
+    """Считает оригиналы и находит непереведённые пары одним запросом."""
+    requested = {locales} if isinstance(locales, str) else set(locales)
+    if not requested.issubset(TRANSLATION_LOCALES):
+        raise ValueError("Неподдерживаемый язык перевода")
+    targets = [locale for locale in TRANSLATION_LOCALES if locale in requested]
+    rows = await session.execute(
+        select(
+            Cookbook.recipe_id, Cookbook.recipe_name, Cookbook.description,
+            CookbookTranslation.locale, CookbookTranslation.source_hash,
+        )
+        .outerjoin(
+            CookbookTranslation,
+            and_(
+                CookbookTranslation.recipe_id == Cookbook.recipe_id,
+                CookbookTranslation.locale.in_(targets),
+            ),
+        )
+        .order_by(Cookbook.recipe_id)
     )
+    total = 0
+    pending = []
+    for (recipe_id, name, description), group in groupby(
+        rows, key=lambda row: (row.recipe_id, row.recipe_name, row.description)
+    ):
+        total += 1
+        versions = {row.locale: row.source_hash for row in group}
+        source_hash = recipe_source_hash(name, description)
+        for locale in targets:
+            if source_hash != versions.get(locale):
+                pending.append(
+                    RecipeSource(
+                        recipe_id, name, description, source_hash, locale
+                    )
+                )
+    return total, pending
 
 
 async def orm_list_pending_translations(
-    session: AsyncSession,
+    session: AsyncSession, locales: Iterable[str] = ("en",)
 ) -> list[RecipeSource]:
-    """Возвращает новые и изменённые оригиналы в порядке книги."""
-    rows = await session.execute(
-        select(Cookbook, CookbookEnglish.source_hash)
-        .outerjoin(
-            CookbookEnglish, CookbookEnglish.recipe_id == Cookbook.recipe_id
-        )
-        .order_by(Cookbook.recipe_id)
-        .execution_options(populate_existing=True)
-    )
-    pending = []
-    for recipe, translated_hash in rows:
-        source = _source(recipe)
-        if source.source_hash != translated_hash:
-            pending.append(source)
+    """Возвращает пары для перевода; старый вызов без языков выбирает EN."""
+    _, pending = await orm_translation_plan(session, locales)
     return pending
 
 
 async def orm_get_localized_recipes(
     session: AsyncSession, locale: str
 ) -> list[LocalizedRecipe]:
-    """Выбирает EN, включая устаревший; без EN оставляет оригинал."""
-    use_russian = locale.lower().replace("_", "-").split("-")[0] == "ru"
-    rows = await session.execute(
-        select(Cookbook, CookbookEnglish)
-        .outerjoin(
-            CookbookEnglish, CookbookEnglish.recipe_id == Cookbook.recipe_id
+    """Выбирает перевод именно этой локали, а при его отсутствии — оригинал."""
+    target = normalize_locale(locale)
+    if target == "ru":
+        query = select(Cookbook, literal(None))
+    else:
+        query = select(Cookbook, CookbookTranslation).outerjoin(
+            CookbookTranslation,
+            and_(
+                CookbookTranslation.recipe_id == Cookbook.recipe_id,
+                CookbookTranslation.locale == target,
+            ),
         )
-        .order_by(Cookbook.recipe_id)
+    rows = await session.execute(
+        query.order_by(Cookbook.recipe_id)
         .execution_options(populate_existing=True)
     )
     recipes = []
-    for recipe, english in rows:
-        text = recipe if use_russian or english is None else english
-        language = "ru" if text is recipe else "en"
-        revision = sha256(
-            f"{language}:{recipe_source_hash(text.recipe_name, text.description)}".encode(
-                "utf-8"
-            )
-        ).hexdigest()
+    for recipe, translation in rows:
+        text = translation if translation is not None else recipe
+        language = target if translation is not None else "ru"
+        content_hash = recipe_source_hash(text.recipe_name, text.description)
+        revision = sha256(f"{language}:{content_hash}".encode()).hexdigest()
         recipes.append(
             LocalizedRecipe(
                 recipe_id=recipe.recipe_id,
@@ -131,11 +160,15 @@ async def orm_get_localized_recipes(
 
 def _validate_translations(translations: list[RecipeTranslation]) -> None:
     """Отклоняет неоднозначные или повреждённые результаты перевода."""
-    recipe_ids = [translation.source.recipe_id for translation in translations]
-    if len(recipe_ids) != len(set(recipe_ids)):
-        raise ValueError("Рецепт указан в пакете переводов повторно")
+    pairs = [
+        (item.source.recipe_id, item.source.locale) for item in translations
+    ]
+    if len(pairs) != len(set(pairs)):
+        raise ValueError("Рецепт и язык указаны в пакете переводов повторно")
     for translation in translations:
         source = translation.source
+        if source.locale not in TRANSLATION_LOCALES:
+            raise ValueError("Неподдерживаемый язык перевода")
         if source.source_hash != recipe_source_hash(
             source.recipe_name, source.description
         ):
@@ -166,22 +199,55 @@ def _validate_translations(translations: list[RecipeTranslation]) -> None:
             )
 
 
+def _translation_insert(session: AsyncSession) -> PgInsert | SQLiteInsert:
+    """Выбирает вставку с поддержкой конфликта составного ключа."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        return pg_insert(CookbookTranslation)
+    if dialect == "sqlite":
+        return sqlite_insert(CookbookTranslation)
+    raise ValueError("Переводы поддерживают SQLite и PostgreSQL")
+
+
+async def orm_copy_legacy_english_translations(session: AsyncSession) -> int:
+    """Копирует недостающие EN без перезаписи или изменения исходных дат."""
+    old = CookbookEnglish
+    columns = (
+        "recipe_name", "description", "source_hash", "model",
+        "created", "updated",
+    )
+    query = _translation_insert(session).from_select(
+        ["recipe_id", "locale", *columns],
+        select(
+            old.recipe_id, literal("en"),
+            *(getattr(old, key) for key in columns),
+        ).where(old.recipe_id.in_(select(Cookbook.recipe_id))),
+        include_defaults=False,
+    )
+    query = query.on_conflict_do_nothing(
+        index_elements=["recipe_id", "locale"]
+    ).returning(CookbookTranslation.recipe_id)
+    try:
+        copied = len((await session.scalars(query)).all())
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return copied
+
+
 async def orm_save_translations(
-    session: AsyncSession, translations: Iterable[RecipeTranslation]
+    session: AsyncSession,
+    translations: Iterable[RecipeTranslation],
+    *,
+    only_missing: bool = False,
 ) -> TranslationPublishResult:
-    """Атомарно публикует пакет, повторно проверяя русские оригиналы."""
+    """Атомарно публикует пары; при only_missing не заменяет переводы."""
     batch = list(translations)
     _validate_translations(batch)
     if not batch:
         return TranslationPublishResult()
-    dialect = session.get_bind().dialect.name
-    if dialect == "postgresql":
-        insert = pg_insert
-    elif dialect == "sqlite":
-        insert = sqlite_insert
-    else:
-        raise ValueError("Переводы поддерживают SQLite и PostgreSQL")
-    saved = changed = deleted = 0
+    saved = changed = deleted = created = 0
     try:
         current = {
             recipe.recipe_id: recipe
@@ -189,7 +255,7 @@ async def orm_save_translations(
                 select(Cookbook)
                 .where(
                     Cookbook.recipe_id.in_(
-                        [translation.source.recipe_id for translation in batch]
+                        {translation.source.recipe_id for translation in batch}
                     )
                 )
                 .order_by(Cookbook.recipe_id)
@@ -203,7 +269,10 @@ async def orm_save_translations(
             if recipe is None:
                 deleted += 1
                 continue
-            if _source(recipe).source_hash != source.source_hash:
+            if (
+                recipe.recipe_name != source.recipe_name
+                or recipe.description != source.description
+            ):
                 changed += 1
                 continue
             values = {
@@ -212,41 +281,61 @@ async def orm_save_translations(
                 "source_hash": source.source_hash,
                 "model": translation.model,
             }
-            # Условная вставка защищает и SQLite без блокировок SELECT FOR UPDATE.
-            query = insert(CookbookEnglish).from_select(
-                ["recipe_id", *values],
+            # Проверка внутри вставки нужна и SQLite без SELECT FOR UPDATE.
+            same_source = (
+                Cookbook.recipe_id == source.recipe_id,
+                Cookbook.recipe_name == source.recipe_name,
+                Cookbook.description == source.description,
+            )
+            query = _translation_insert(session).from_select(
+                ["recipe_id", "locale", *values],
                 select(
                     literal(source.recipe_id),
+                    literal(source.locale),
                     *(literal(value) for value in values.values()),
                 )
                 .select_from(Cookbook)
-                .where(
-                    Cookbook.recipe_id == source.recipe_id,
-                    Cookbook.recipe_name == source.recipe_name,
-                    Cookbook.description == source.description,
-                ),
+                .where(*same_source),
             )
-            query = query.on_conflict_do_update(
-                index_elements=[CookbookEnglish.recipe_id],
-                set_={**values, "updated": func.now()},
-            ).returning(CookbookEnglish.recipe_id)
+            query = query.on_conflict_do_nothing(
+                index_elements=["recipe_id", "locale"]
+            ).returning(CookbookTranslation.recipe_id)
             if await session.scalar(query) is not None:
+                created += 1
                 saved += 1
-            elif (
-                await session.scalar(
-                    select(Cookbook.recipe_id).where(
+                continue
+            if not only_missing:
+                # Обновлять перевод можно, только пока совпадает оригинал.
+                refresh = (
+                    update(CookbookTranslation)
+                    .where(
+                        CookbookTranslation.recipe_id == source.recipe_id,
+                        CookbookTranslation.locale == source.locale,
+                        select(Cookbook.recipe_id)
+                        .where(*same_source)
+                        .exists(),
+                    )
+                    .values(**values, updated=func.now())
+                    .returning(CookbookTranslation.recipe_id)
+                )
+                if await session.scalar(refresh) is not None:
+                    saved += 1
+                    continue
+            actual = (
+                await session.execute(
+                    select(Cookbook.recipe_name, Cookbook.description).where(
                         Cookbook.recipe_id == source.recipe_id
                     )
                 )
-                is None
-            ):
+            ).one_or_none()
+            if actual is None:
                 deleted += 1
-            else:
+            elif tuple(actual) != (source.recipe_name, source.description):
                 changed += 1
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
     return TranslationPublishResult(
-        saved=saved, changed=changed, deleted=deleted
+        saved=saved, changed=changed, deleted=deleted, created=created
     )
