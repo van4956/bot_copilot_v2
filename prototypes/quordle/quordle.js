@@ -33,7 +33,12 @@
   const hoverCapable = window.matchMedia('(hover: hover) and (pointer: fine)');
   let state = null, screen = 'game', cursor = 0, cells = Array(5).fill(' ');
   let queue = Promise.resolve(), busy = false, draftTimer, toastTimer, ratingGeneration = 0;
-  let invalid = false, definitionToken = 0, anchor = null, hoverTimer, midnightRequest = null;
+  let invalid = false, definitionToken = 0, anchor = null, hoverTimer, rolloverRetryAt = 0;
+  let serverClock = null;
+  function browserTimezone() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; }
+    catch (_) { return undefined; }
+  }
   const api = async (route, body = {}) => {
     const headers = {'Content-Type': 'application/json'};
     const launchData = tg?.initData || signedHash;
@@ -81,12 +86,15 @@
   function apply(next, preserve = false) {
     if (!next?.game || !Number.isInteger(next.revision)) throw new Error('Не удалось прочитать состояние игры.');
     state = next;
+    const at = Date.parse(next.server_time);
+    if (Number.isFinite(at)) serverClock = {at, received: performance.now()};
     if (!preserve) {
       cells = String(state.game.draft || '').padEnd(5, ' ').slice(0, 5).split('');
       const firstEmpty = cells.indexOf(' ');
       cursor = firstEmpty < 0 ? 4 : firstEmpty;
     }
     render();
+    renderCountdown();
   }
   function setScreen(name) {
     closeDefinition();
@@ -196,12 +204,18 @@
     drawBoards();
     drawKeys(state.game.boards);
     drawActionKeys();
+    if (active()) {
+      $('boards').parentElement.hidden = false;
+      $('keyboard').hidden = false;
+    }
     if (screen === 'stats') renderStats();
     if (screen === 'settings') renderSettings();
   }
   async function refresh() {
-    apply(await api('state'));
-    invalid = false; $('retry').hidden = true; $('loading-status').hidden = true;
+    const next = await api('state', {timezone: browserTimezone()});
+    invalid = false;
+    apply(next);
+    $('retry').hidden = true; $('loading-status').hidden = true;
     if (['game', 'summary', 'exhausted'].includes(screen)) home();
   }
   async function reload() {
@@ -303,22 +317,14 @@
       if (invalid) scheduleDraft();
     }).catch(err => notify(err.message)).finally(() => { setBusy(false); });
   }
-  async function nextGame() {
-    if (!finished() || busy) return;
-    setBusy(true);
-    try {
-      await serialize(async () => { apply(await api('next', {revision: state.revision, request_id: crypto.randomUUID()})); home(); });
-    } catch (err) { if (!await recover(err)) notify(err.message); }
-    finally { setBusy(false); }
-  }
   function renderStats() {
     if (!state) return;
     const stats = state.stats;
     const allWon = stats.played > 0 && stats.wins === stats.played;
+    const winRate = stats.played ? Math.round(100 * stats.wins / stats.played) : 0;
     // После любого поражения округление не должно показывать 100%.
-    const winRate = allWon ? '100%' : `${statDecimal.format(Math.min(stats.win_rate, 99.9))}%`;
     const data = {
-      played: stats.played, 'win-rate': winRate,
+      played: stats.played, 'win-rate': `${Math.min(winRate, allWon ? 100 : 99)}%`,
       average: stats.average == null ? '—' : statDecimal.format(stats.average),
       'win-streak': stats.win_streak, 'max-streak': stats.max_streak, score: stats.score ?? '—',
     };
@@ -340,31 +346,33 @@
     });
     $('distribution').replaceChildren(...rows);
   }
-  function updateClock() {
-    if (!state || !state.expires_at) return;
-    const until = Date.parse(state.expires_at) - Date.now();
+  function renderCountdown() {
+    const now = serverClock ? serverClock.at + performance.now() - serverClock.received : Date.now();
+    const until = Date.parse(state?.expires_at) - now;
+    if (!Number.isFinite(until)) return Infinity;
     const sec = Math.max(0, Math.ceil(until / 1000));
     $('next-word-countdown').textContent = [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
       .map(n => String(n).padStart(2, '0')).join(':');
-    if (until <= 0 && state.game.status !== 'expired' && !document.hidden && !busy && midnightRequest !== state.day) {
-      midnightRequest = state.day;
-      serialize(refresh).catch(err => {
-        notify(err.message);
-        setTimeout(() => { midnightRequest = null; }, 15000);
-      });
-    }
+    return until;
+  }
+  function updateClock() {
+    const until = renderCountdown();
+    if (until > 0 || document.hidden || busy || performance.now() < rolloverRetryAt) return;
+    rolloverRetryAt = Infinity;
+    serialize(refresh).then(() => { rolloverRetryAt = performance.now() + 1000; }, err => {
+      notify(err.message);
+      rolloverRetryAt = performance.now() + 15000;
+    });
   }
   function renderSettings() {
     $('reminder-toggle').disabled = !state?.settings;
     $('reminder-toggle').setAttribute('aria-checked', String(state?.settings?.enabled === true));
-    updateClock();
   }
   async function toggleReminder() {
     if (!state?.settings || $('reminder-toggle').disabled) return;
     $('reminder-toggle').disabled = true;
     try {
-      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-      const result = await api('settings', {enabled: !state.settings.enabled, timezone});
+      const result = await api('settings', {enabled: !state.settings.enabled, timezone: browserTimezone()});
       state.settings = result.settings;
     } catch (err) { notify(err.message); }
     finally { renderSettings(); }
@@ -484,7 +492,6 @@
     if (action?.startsWith('open-')) setScreen(action.slice(5));
     else if (action === 'back-settings') setScreen('settings');
     else if (action === 'back-game' || action === 'reopen-app') home();
-    else if (action === 'next-game') nextGame().catch(err => notify(err.message));
     else if (action === 'toggle-reminder') toggleReminder();
     else if (action === 'close-app') closeApp();
     else if (action === 'reload') reload();

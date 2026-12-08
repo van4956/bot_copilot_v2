@@ -18,7 +18,9 @@ MIN_RATED_GAMES = 5
 MAX_HISTORY_RECORDS = 5000
 # Совместимость с проверками и сохранениями первого локального этапа.
 MAX_HISTORY_DAYS = MAX_HISTORY_RECORDS
+# Старые записи с несколькими партиями за день остаются валидными.
 MAX_GAMES_PER_DAY = 1000
+DAILY_LIMIT_MESSAGE = "На сегодня доступно только одно слово."
 DEFAULT_DICTIONARY = Path(__file__).with_name("data") / "ru5.json"
 WORD_PATTERN = re.compile(r"[А-Я]{5}\Z")
 DRAFT_PATTERN = re.compile(r"[А-Я ]{0,5}\Z")
@@ -285,7 +287,7 @@ class LocalGameEngine:
         current = _today(today)
         records = self._read_history(history, current)
         day_key = current.isoformat()
-        if not any(key[0] == day_key for key in records):
+        if (day_key, 0) not in records:
             used = {record["answer"] for record in records.values()}
             if len(records) >= MAX_HISTORY_RECORDS and self._answer_words - used:
                 raise _invalid_history()
@@ -296,7 +298,7 @@ class LocalGameEngine:
             for _, record in sorted(records.items())
         ]
         game = next(
-            (item for item in reversed(games) if item["day"] == day_key),
+            (item for item in games if item["day"] == day_key and item["index"] == 0),
             {
                 "day": day_key,
                 "index": 0,
@@ -385,35 +387,8 @@ class LocalGameEngine:
         today: date | None = None,
         player_id: int = 0,
     ) -> dict[str, Any]:
-        """Открывает следующую партию после окончания активной."""
-        current = _today(today)
-        if day != current.isoformat():
-            raise GameError(
-                "day_changed",
-                "Игровой день сменился. Открыто новое слово.",
-                409,
-            )
-        state = self.bootstrap(history, current, player_id=player_id)
-        self._check_active_index(state, index)
-        if state["game"]["status"] == "exhausted":
-            raise GameError("no_more_words", "Все доступные слова уже сыграны.", 409)
-        if state["game"]["outcome"] is None:
-            raise GameError(
-                "game_in_progress",
-                "Сначала завершите текущую партию.",
-                409,
-            )
-        if index + 1 >= MAX_GAMES_PER_DAY:
-            raise GameError("daily_limit", "Достигнут лимит партий на сегодня.", 409)
-        if state["availability"]["exhausted"]:
-            raise GameError("no_more_words", "Все доступные слова уже сыграны.", 409)
-        if len(state["history"]) >= MAX_HISTORY_RECORDS:
-            raise GameError("history_limit", "Достигнут лимит локальной истории.", 409)
-        records = {(item["day"], item["index"]): item for item in state["history"]}
-        state["history"].append(
-            self._new_record(records, current, index + 1, player_id)
-        )
-        return self.bootstrap(state["history"], current, player_id=player_id)
+        """Отклоняет повторную игру из старых клиентов."""
+        raise GameError("daily_limit", DAILY_LIMIT_MESSAGE, 409)
 
     @staticmethod
     def _check_active_index(state: dict[str, Any], index: int) -> None:

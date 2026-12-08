@@ -122,12 +122,24 @@ class QuordleEngine:
         })
 
     @staticmethod
+    def _daily(profile: Profile, day: date) -> Record | None:
+        """Выбирает первую партию дня, не удаляя старые дополнительные партии."""
+        target = day.isoformat()
+        for record in reversed(profile.get("history", [])):
+            if record["day"] < target:
+                break
+            if record["day"] == target and record["index"] == 0:
+                return record
+        return None
+
+    @staticmethod
     def _current(profile: Profile, day: date) -> Record:
         """Отклоняет устаревшее действие, не расходуя ход новой игры."""
         history = profile.get("history")
-        if not history or history[-1]["day"] != day.isoformat():
+        record = QuordleEngine._daily(profile, day)
+        if record is None or history[-1]["day"] != day.isoformat():
             raise GameError("day_changed", "Откройте актуальную партию.", 409)
-        return history[-1]
+        return record
 
     def _active(self, profile: Profile, day: date) -> Record:
         """Возвращает текущую незавершённую партию для ввода."""
@@ -137,7 +149,7 @@ class QuordleEngine:
         return record
 
     def bootstrap(self, profile: Profile, today: date | None = None) -> dict:
-        """Восстанавливает игру, сохраняя частичный итог до явного перехода."""
+        """Восстанавливает единственную партию дня или выдаёт новую четвёрку."""
         day = _today(today)
         history = profile.get("history", [])
         if history and history[-1]["day"] > day.isoformat():
@@ -145,11 +157,6 @@ class QuordleEngine:
                 "invalid_day", "Дата партии опережает серверную.", 409
             )
         if not history or history[-1]["day"] != day.isoformat():
-            if history:
-                last = history[-1]
-                solved = len(_found(last))
-                if solved and _status(last, solved, day) == "expired":
-                    return self.public_state(profile, day)
             self._deal(profile, day, 0)
         return self.public_state(profile, day)
 
@@ -176,46 +183,32 @@ class QuordleEngine:
         return self.public_state(profile, day)
 
     def next_game(self, profile: Profile, today: date | None = None) -> dict:
-        """Открывает новую четвёрку после результата или смены дня."""
-        day = _today(today)
-        history = profile.get("history", [])
-        if history and history[-1]["day"] < day.isoformat():
-            self._deal(profile, day, 0)
-            return self.public_state(profile, day)
-        record = self._current(profile, day)
-        if _status(record, len(_found(record)), day) == "in_progress":
-            raise GameError(
-                "game_in_progress", "Сначала завершите партию.", 409
-            )
-        self._deal(profile, day, record["index"] + 1)
-        return self.public_state(profile, day)
+        """Отклоняет запрос старого клиента на дополнительную партию."""
+        raise GameError("daily_limit", "На сегодня доступна одна партия.", 409)
 
     @staticmethod
     def first_game_completed(profile: Profile, day: date) -> bool:
         """Сообщает, окончена ли первая партия указанных игровых суток."""
-        target = _today(day).isoformat()
-        for record in reversed(profile.get("history", [])):
-            if record["day"] < target:
-                break
-            if record["day"] == target and record["index"] == 0:
-                return _status(record, len(_found(record)), day) in {
-                    "won", "lost",
-                }
-        return False
+        target = _today(day)
+        record = QuordleEngine._daily(profile, target)
+        return record is not None and _status(record, len(_found(record)), target) in {
+            "won", "lost",
+        }
 
     def can_define(
         self, profile: Profile, word: str, today: date | None = None,
     ) -> bool:
         """Разрешает определения раскрытых ответов только на текущем итоге."""
         value = normalize_word(word)
-        history = profile.get("history")
-        if not history:
+        day = _today(today)
+        try:
+            record = self._current(profile, day)
+        except GameError:
             return False
-        record = history[-1]
         found = _found(record)
-        status = _status(record, len(found), _today(today))
+        status = _status(record, len(found), day)
         return (
-            status != "in_progress"
+            status in {"won", "lost"}
             and value in record["answers"]
             and _answer_revealed(status, value in found)
         )
@@ -269,7 +262,7 @@ class QuordleEngine:
         day = _today(today)
         if not profile.get("history"):
             raise GameError("no_game", "Сначала откройте игру.", 409)
-        record = profile["history"][-1]
+        record = self._daily(profile, day) or profile["history"][-1]
         guesses = record["guesses"]
         found = _found(record)
         status = _status(record, len(found), day)

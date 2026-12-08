@@ -70,25 +70,21 @@
             try { return await enqueue(action); }
             finally { busy = false; onBusy(false); }
         }
-        async function command(action) {
-            if (!state || state.game.status === 'exhausted'
-                || (action === 'next' ? !state.game.outcome : state.game.outcome)) return state;
+        async function submit() {
+            if (!state || state.game.status === 'exhausted' || state.game.outcome) return state;
             if (!await flushDraft()) return state;
             if (!pendingCommand) {
-                pendingCommand = {
-                    action, payload: {day: state.day, index: state.game.index, revision: state.revision, request_id: createId()},
-                };
-                if (action === 'guess') pendingCommand.payload.guess = state.game.draft;
+                pendingCommand = {day: state.day, index: state.game.index, revision: state.revision,
+                    request_id: createId(), guess: state.game.draft};
             }
-            const operation = pendingCommand;
             try {
-                const next = await request(`/api/${operation.action}`, operation.payload);
+                const next = await request('/api/guess', pendingCommand);
                 // Каноническое чтение обновляет в том числе цвета без смены ревизии.
                 const latest = await request('/api/state', {});
                 pendingCommand = null;
                 return accept(
                     latest.revision >= next.revision ? latest : next,
-                    latest.revision > next.revision ? 'refresh' : action
+                    latest.revision > next.revision ? 'refresh' : 'guess'
                 );
             } catch (error) {
                 if (isConflict(error)) { await conflict(error); return state; }
@@ -103,7 +99,7 @@
                 return run(async () => {
                     if (!await flushDraft()) return state;
                     const next = await request('/api/state', {});
-                    if (pendingCommand && (next.revision !== pendingCommand.payload.revision || identity(next.game) !== `${pendingCommand.payload.day}:${pendingCommand.payload.index}`)) pendingCommand = null;
+                    if (pendingCommand && (next.revision !== pendingCommand.revision || identity(next.game) !== `${pendingCommand.day}:${pendingCommand.index}`)) pendingCommand = null;
                     return accept(next, 'refresh');
                 });
             },
@@ -118,8 +114,7 @@
                 draftTimer = setTimeout(() => enqueue(flushDraft).catch(error => onMessage(error.message)), 250);
                 return true;
             },
-            submit() { return run(() => command('guess')); },
-            nextGame() { return run(() => command('next')); },
+            submit() { return run(submit); },
             flush() { return enqueue(flushDraft); },
         };
     }

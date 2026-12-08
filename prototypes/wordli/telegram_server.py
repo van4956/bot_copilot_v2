@@ -36,7 +36,7 @@ STATIC_ASSETS = {
     "/assets/quality-formula.png": ("assets/quality-formula.png", "image/png"),
 }
 API_FIELDS = {
-    "/api/state": set(),
+    "/api/state": {"timezone"},
     "/api/settings": {"timezone", "reminder_enabled"},
     "/api/leaderboard": set(),
     "/api/definition": {"word"},
@@ -138,12 +138,9 @@ async def _read_payload(request: web.Request) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise GameError("invalid_request", "Ожидается объект запроса.", 400)
     expected = API_FIELDS[request.path]
-    if (
-        request.path == "/api/settings"
-        and not set(payload).issubset(expected)
-        or request.path != "/api/settings"
-        and set(payload) != expected
-    ):
+    optional = request.path in {"/api/state", "/api/settings"}
+    valid = set(payload) <= expected if optional else set(payload) == expected
+    if not valid:
         raise GameError("invalid_request", "Некорректные поля запроса.", 400)
     return payload
 
@@ -249,7 +246,11 @@ def create_app(
                 # Определение не является игровым состоянием и не меняет профиль.
                 return _json_response(await definitions.get(user_id, payload["word"]))
             if request.path == "/api/state":
-                state = await storage.bootstrap(user_id)
+                if "timezone" in payload and not isinstance(payload["timezone"], str):
+                    raise GameError("invalid_timezone", "Неизвестный часовой пояс.")
+                state = await storage.bootstrap(
+                    user_id, timezone_name=payload.get("timezone")
+                )
                 state["settings"] = await storage.settings(
                     user_id, display_name=_telegram_display_name(tokens[0])
                 )

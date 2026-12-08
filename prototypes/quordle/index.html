@@ -8,8 +8,8 @@
   <meta name="referrer" content="no-referrer">
   <title>КВОРДЛИ</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="quordle.css?v=15">
-  <script src="quordle.js?v=12" defer></script>
+  <link rel="stylesheet" href="quordle.css?v=16">
+  <script src="quordle.js?v=13" defer></script>
 </head>
 <body data-screen="game">
   <div class="app-shell">
@@ -31,8 +31,8 @@
     <main id="game-screen" class="screen screen--game" aria-label="Квордли: четыре поля">
       <div id="loading-status" aria-live="polite">Загрузка игры…</div>
       <button type="button" class="primary-button" data-action="reload" hidden id="retry">Повторить загрузку</button>
-      <div class="board-space"><div id="boards" aria-label="Четыре игровых поля"></div></div>
-      <div id="keyboard" class="keyboard" role="group" aria-label="Общая клавиатура"></div>
+      <div class="board-space" hidden><div id="boards" aria-label="Четыре игровых поля"></div></div>
+      <div id="keyboard" class="keyboard" role="group" aria-label="Общая клавиатура" hidden></div>
     </main>
 
     <section id="stats-screen" class="screen screen--stats" aria-labelledby="stats-title" hidden>
@@ -65,13 +65,12 @@
         <h1 id="settings-title">Настройки</h1>
         <span class="heading-spacer" aria-hidden="true"></span>
       </div>
-      <div class="settings-block reminder-block">
+      <div class="settings-block">
         <div class="reminder-heading">
           <h2>Напоминание</h2>
           <button id="reminder-toggle" class="reminder-switch" type="button" role="switch" aria-checked="false" aria-label="Ежедневное напоминание сыграть" data-action="toggle-reminder" disabled><span></span></button>
         </div>
-        <time id="next-word-countdown" class="next-word-countdown" aria-label="До новых слов">00:00:00</time>
-        <p class="reminder-caption">до новых слов</p>
+        <p class="rules-link-caption reminder-caption">о новых словах</p>
       </div>
       <button class="settings-block rules-link" type="button" data-action="open-rules">
         <span class="rules-link-title">Правила</span>
@@ -150,7 +149,7 @@
       </div>
       <article class="rules-content">
         <h2>Правила игры «КВОРДЛИ»</h2>
-        <p>Мы загадываем 4 слова, существительные из пяти букв в единственном числе.</p>
+        <p>Мы загадываем 4 слова, существительные из пяти букв в единственном числе. В день доступна одна партия.</p>
         <p>На разгадку у вас девять попыток. После каждой попытки цвет букв меняется. Вот что означают цвета.</p>
         <hr>
         <div class="rules-example" role="img" aria-label="МЫСЛЬ: М, Л, Ь — белые; Ы, С — серые">
@@ -174,10 +173,13 @@
       <h1 id="result-title" class="summary-title"></h1>
       <p id="result-text" class="summary-text"></p>
       <div id="result-cards" class="result-cards" role="group" aria-label="Итоги четырёх полей"></div>
-      <button class="primary-button replay-button" type="button" data-action="next-game">Играть ещё раз</button>
       <div id="result-attempts" class="attempts-card">
         <p>Количество попыток:</p>
         <div class="attempts-value"><strong id="result-attempt-count">0</strong><span>/9</span></div>
+      </div>
+      <div class="next-word-card">
+        <time id="next-word-countdown" class="next-word-countdown" aria-label="До новых слов">00:00:00</time>
+        <p class="rules-link-caption next-word-caption">до новых слов</p>
       </div>
     </section>
 

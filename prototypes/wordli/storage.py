@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import secrets
 import unicodedata
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -42,6 +41,8 @@ from sqlalchemy.ext.asyncio import (
 
 from .bot_texts import normalize_game_locale
 from .engine import (
+    DAILY_LIMIT_MESSAGE,
+    MAX_ATTEMPTS,
     MAX_GAMES_PER_DAY,
     MIN_RATED_GAMES,
     GameError,
@@ -90,6 +91,8 @@ settings_table = Table(
     Column("data", JSON, nullable=False),
 )
 DEFAULT_TIMEZONE = "Etc/GMT-4"
+DAY_START = time(6)
+REMINDER_GRACE = timedelta(minutes=10)
 MAX_REMINDER_ATTEMPTS = 3
 
 
@@ -110,6 +113,47 @@ def validate_timezone(value: str) -> str:
     except (ZoneInfoNotFoundError, ValueError):
         raise GameError("invalid_timezone", "Неизвестный часовой пояс.") from None
     return value
+
+
+def _stored_zone(data: dict[str, Any]) -> ZoneInfo:
+    """Возвращает сохранённый пояс или резервный UTC+4."""
+    try:
+        return ZoneInfo(validate_timezone(data.get("timezone", DEFAULT_TIMEZONE)))
+    except GameError:
+        return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _day_start(day: date, zone: ZoneInfo) -> datetime:
+    """Возвращает местные 06:00 указанной даты в UTC."""
+    return datetime.combine(day, DAY_START, zone).astimezone(timezone.utc)
+
+
+def _history_limit(now: datetime) -> date:
+    """Допускает дату восточнее UTC, но не произвольное будущее."""
+    return now.date() + timedelta(days=1)
+
+
+def _game_period(
+    now: datetime, zone: ZoneInfo, history: Any
+) -> tuple[date, datetime]:
+    """Сохраняет уже открытый день при смене пояса или переходе с UTC."""
+    day = now.astimezone(zone).date()
+    if now < _day_start(day, zone):
+        day -= timedelta(days=1)
+    limit = _history_limit(now).isoformat()
+    day_key = day.isoformat()
+    if isinstance(history, list):
+        for record in history:
+            key = record.get("day") if isinstance(record, dict) else None
+            if isinstance(key, str) and day_key < key <= limit:
+                try:
+                    saved = date.fromisoformat(key)
+                except ValueError:
+                    continue
+                if key == saved.isoformat():
+                    day = saved
+                    day_key = key
+    return day, _day_start(day + timedelta(days=1), zone)
 
 
 def _display_name(value: str) -> str:
@@ -190,11 +234,19 @@ def _version_conflict() -> GameError:
     )
 
 
-def _public_state(state: dict[str, Any], revision: int) -> dict[str, Any]:
+def _public_state(
+    state: dict[str, Any], revision: int, expires_at: datetime
+) -> dict[str, Any]:
     """Не отдаёт клиенту историю, из которой рассчитываются результаты."""
     return {key: value for key, value in state.items() if key != "history"} | {
-        "revision": revision
+        "revision": revision,
+        "expires_at": _timestamp(expires_at),
     }
+
+
+def _timestamp(value: datetime) -> str:
+    """Кодирует время UTC в формате игрового API."""
+    return value.isoformat().replace("+00:00", "Z")
 
 
 class WordliStorage:
@@ -205,8 +257,6 @@ class WordliStorage:
         db_engine: AsyncEngine,
         game_engine: LocalGameEngine,
         clock: Callable[[], datetime] | None = None,
-        *,
-        random_seconds: Callable[[], int] | None = None,
     ) -> None:
         """Принимает проверенный снаружи движок БД; не открывает соединения."""
         if db_engine.dialect.name not in {"postgresql", "sqlite"}:
@@ -214,7 +264,6 @@ class WordliStorage:
         self._database = db_engine
         self._rules = game_engine
         self._clock = clock if clock is not None else _now
-        self._random_seconds = random_seconds or (lambda: secrets.randbelow(1201))
         self._sessions = async_sessionmaker(db_engine, expire_on_commit=False)
         self._dialect = db_engine.dialect.name
         database = db_engine.url.database
@@ -244,7 +293,9 @@ class WordliStorage:
         if profile is not None:
             # migrate_history здесь — чистая проверка копии, а не миграция БД.
             records = self._rules.migrate_history(
-                profile["history"], profile["dictionary_id"], self._today()
+                profile["history"],
+                profile["dictionary_id"],
+                _history_limit(self._clock_now()),
             )
             if any(
                 record["answer"] == word
@@ -289,12 +340,12 @@ class WordliStorage:
             logger.warning("Некорректная локаль пользователя; используется русский")
             return "ru"
 
-    def _today(self) -> date:
+    def _clock_now(self) -> datetime:
         """Использует только осведомлённые о часовом поясе серверные часы."""
         value = self._clock()
         if not isinstance(value, datetime) or value.utcoffset() is None:
             raise ValueError("Серверные часы должны включать часовой пояс")
-        return value.astimezone(timezone.utc).date()
+        return value.astimezone(timezone.utc)
 
     @asynccontextmanager
     async def _serialized(self, user_id: int) -> AsyncIterator[None]:
@@ -312,7 +363,9 @@ class WordliStorage:
         async with lock:
             yield
 
-    async def _profile(self, session: AsyncSession, user_id: int) -> RowMapping:
+    async def _profile(
+        self, session: AsyncSession, user_id: int, now: datetime
+    ) -> RowMapping:
         """Блокирует профиль PostgreSQL и безопасно создаёт новый при гонке."""
         query = (
             select(profiles_table)
@@ -334,7 +387,7 @@ class WordliStorage:
             profile = (await session.execute(query)).mappings().one()
         if profile["dictionary_id"] != self._rules.dictionary_id:
             history = self._rules.migrate_history(
-                profile["history"], profile["dictionary_id"], self._today()
+                profile["history"], profile["dictionary_id"], _history_limit(now)
             )
             changed = await session.execute(
                 update(profiles_table)
@@ -375,17 +428,34 @@ class WordliStorage:
             raise _version_conflict()
         return revision
 
-    async def bootstrap(self, user_id: int) -> dict[str, Any]:
+    async def bootstrap(
+        self, user_id: int, *, timezone_name: str | None = None
+    ) -> dict[str, Any]:
         """Восстанавливает только серверную историю указанного пользователя."""
         _check_user(user_id)
+        if timezone_name is not None:
+            timezone_name = validate_timezone(timezone_name)
         async with self._serialized(user_id):
             async with self._sessions.begin() as session:
-                profile = await self._profile(session, user_id)
+                now = self._clock_now()
+                profile = await self._profile(session, user_id, now)
+                row = await self._settings_row(session, user_id)
+                data = row["data"]
+                if timezone_name is not None and data.get("timezone") != timezone_name:
+                    data = data | {"timezone": timezone_name}
+                    await session.execute(
+                        update(settings_table)
+                        .where(settings_table.c.user_id == user_id)
+                        .values(data=data)
+                    )
+                today, expires = _game_period(
+                    now, _stored_zone(data), profile["history"]
+                )
                 state = self._rules.bootstrap(
-                    profile["history"], today=self._today(), player_id=user_id
+                    profile["history"], today=today, player_id=user_id
                 )
                 revision = await self._save(session, profile, state["history"])
-                return _public_state(state, revision)
+                return _public_state(state, revision, expires)
 
     async def submit(
         self,
@@ -415,14 +485,12 @@ class WordliStorage:
         revision: int,
         request_id: str,
     ) -> dict[str, Any]:
-        """Создаёт следующую серверную партию после завершённой."""
-        return await self._change(
-            user_id,
-            "next",
-            {"day": day, "index": index},
-            revision,
-            request_id,
-        )
+        """Отклоняет устаревший запрос на вторую партию без записи в БД."""
+        _check_user(user_id)
+        _check_position(day, index)
+        _check_revision(revision)
+        _request_uuid(request_id)
+        raise GameError("daily_limit", DAILY_LIMIT_MESSAGE, 409)
 
     async def set_draft(
         self,
@@ -467,7 +535,12 @@ class WordliStorage:
         ).hexdigest()
         async with self._serialized(user_id):
             async with self._sessions.begin() as session:
-                profile = await self._profile(session, user_id)
+                now = self._clock_now()
+                profile = await self._profile(session, user_id, now)
+                row = await self._settings_row(session, user_id)
+                current, expires = _game_period(
+                    now, _stored_zone(row["data"]), profile["history"]
+                )
                 if identifier is not None:
                     query = select(requests_table).where(
                         requests_table.c.user_id == user_id,
@@ -481,10 +554,20 @@ class WordliStorage:
                                 "ID запроса уже использован для другого хода.",
                                 409,
                             )
-                        return previous["response"]
+                        response = previous["response"]
+                        if response["day"] != current.isoformat():
+                            raise GameError(
+                                "day_changed",
+                                "Игровой день сменился. Открыто новое слово.",
+                                409,
+                            )
+                        if response["game"]["index"] != 0:
+                            raise GameError(
+                                "game_changed", "Открыто слово текущего дня.", 409
+                            )
+                        return response | {"expires_at": _timestamp(expires)}
                 if profile["revision"] != revision:
                     raise _version_conflict()
-                current = self._today()
                 if action == "guess":
                     state = self._rules.submit(
                         profile["history"],
@@ -494,20 +577,12 @@ class WordliStorage:
                         index=details["index"],
                         player_id=user_id,
                     )
-                elif action == "next":
-                    state = self._rules.next_game(
-                        profile["history"],
-                        details["day"],
-                        details["index"],
-                        today=current,
-                        player_id=user_id,
-                    )
                 else:
                     state = self._draft_state(
                         profile["history"], details, current, user_id
                     )
                 new_revision = await self._save(session, profile, state["history"])
-                response = _public_state(state, new_revision)
+                response = _public_state(state, new_revision, expires)
                 if identifier is not None:
                     await session.execute(
                         requests_table.insert().values(
@@ -591,7 +666,7 @@ class WordliStorage:
             raise GameError("invalid_settings", "Некорректная настройка напоминания.")
         async with self._serialized(user_id):
             async with self._sessions.begin() as session:
-                await self._profile(session, user_id)
+                await self._profile(session, user_id, self._clock_now())
                 row = await self._settings_row(session, user_id)
                 data = dict(row["data"])
                 if display_name is not None:
@@ -631,11 +706,13 @@ class WordliStorage:
                 .mappings()
                 .all()
             )
-        today = self._today()
+        now = self._clock_now()
         participants = []
         for profile in profiles:
             try:
                 history = profile["history"]
+                data = profile["data"] if isinstance(profile["data"], dict) else {}
+                today, _ = _game_period(now, _stored_zone(data), history)
                 if profile["dictionary_id"] != self._rules.dictionary_id:
                     history = self._rules.migrate_history(
                         history, profile["dictionary_id"], today
@@ -646,7 +723,6 @@ class WordliStorage:
                 continue
             if stats["played"] < MIN_RATED_GAMES or stats["score"] is None:
                 continue
-            data = profile["data"] if isinstance(profile["data"], dict) else {}
             participants.append(
                 {
                     "user_id": profile["user_id"],
@@ -696,7 +772,7 @@ class WordliStorage:
         *,
         allowed_user_ids: set[int] | None = None,
     ) -> list[dict[str, Any]]:
-        """Закрепляет случайное расписание и однократно забирает готовые отправки."""
+        """Сохраняет новое слово до выдачи заявки на отправку напоминания."""
         if not isinstance(now, datetime) or now.utcoffset() is None:
             raise ValueError("Нужны часы с часовым поясом")
         if type(limit) is not int or not 1 <= limit <= 1000:
@@ -740,98 +816,76 @@ class WordliStorage:
                     data = dict(original)
                     if data.get("reminder_enabled") is not True:
                         continue
-                    try:
-                        zone_name = validate_timezone(
-                            data.get("timezone", DEFAULT_TIMEZONE)
-                        )
-                    except GameError:
-                        zone_name = DEFAULT_TIMEZONE
-                    local = now.astimezone(ZoneInfo(zone_name))
-                    day = local.date().isoformat()
+                    zone = _stored_zone(data)
+                    local_day = now.astimezone(zone).date()
+                    start = _day_start(local_day, zone)
+                    if not start <= now <= start + REMINDER_GRACE:
+                        continue
+                    day = local_day.isoformat()
+                    same_schedule = (
+                        data.get("reminder_day") == day
+                        and data.get("reminder_timezone") == zone.key
+                    )
+                    claimed_day = data.get("reminder_claimed_day")
+                    if not isinstance(claimed_day, str):
+                        claimed_day = ""
+                    retry = same_schedule and data.get("reminder_status") == "retry"
                     if (
-                        data.get("reminder_claimed_day") == day
-                        and data.get("reminder_status") != "retry"
+                        claimed_day > day
+                        or (claimed_day == day and not retry)
+                        or (same_schedule and data.get("reminder_status") == "skipped")
                     ):
                         continue
-                    if (
-                        data.get("reminder_day") != day
-                        or data.get("reminder_timezone") != zone_name
-                    ):
-                        seconds = self._random_seconds()
-                        if type(seconds) is not int or not 0 <= seconds <= 1200:
-                            raise ValueError(
-                                "Случайное смещение должно быть от 0 до 1200"
-                            )
-                        due = datetime.combine(
-                            local.date(), time(5, 50), ZoneInfo(zone_name)
-                        )
-                        due += timedelta(seconds=seconds)
-                        data.update(
-                            {
-                                "reminder_day": day,
-                                "reminder_timezone": zone_name,
-                                "reminder_due_at": due.astimezone(
-                                    timezone.utc
-                                ).isoformat(),
-                                "reminder_status": "scheduled",
-                                "reminder_attempts": 0,
-                            }
-                        )
-                    end = datetime.combine(
-                        local.date(), time(6, 10), ZoneInfo(zone_name)
+                    due = (
+                        max(start, datetime.fromisoformat(data["reminder_due_at"]))
+                        if retry
+                        else start
                     )
-                    due = datetime.fromisoformat(data["reminder_due_at"])
-                    if local > end:
-                        data["reminder_status"] = "skipped"
-                    elif due <= now and data.get("reminder_status") in {
-                        "scheduled",
-                        "retry",
-                    }:
-                        try:
-                            if not isinstance(profile["history"], list):
-                                raise GameError(
-                                    "invalid_history", "Некорректная история."
-                                )
+                    if now < due:
+                        continue
+                    data.update(
+                        reminder_day=day,
+                        reminder_timezone=zone.key,
+                        reminder_due_at=due.isoformat(),
+                        reminder_attempts=(
+                            data.get("reminder_attempts", 0) if retry else 0
+                        ),
+                    )
+                    daily = None
+                    try:
+                        current, _ = _game_period(now, zone, profile["history"])
+                        if current == local_day:
+                            if profile["dictionary_id"] != self._rules.dictionary_id:
+                                profile = await self._profile(session, user_id, now)
+                            state = self._rules.bootstrap(
+                                profile["history"], today=current, player_id=user_id
+                            )
                             daily = next(
                                 (
                                     record
-                                    for record in profile["history"]
-                                    if isinstance(record, dict)
-                                    and record.get("day") == now.date().isoformat()
-                                    and record.get("index", 0) == 0
+                                    for record in state["history"]
+                                    if record["day"] == day and record["index"] == 0
                                 ),
                                 None,
                             )
-                            if daily is None:
-                                completed = False
-                            else:
-                                record = self._rules.migrate_history(
-                                    [daily], profile["dictionary_id"], now.date()
-                                )[0]
-                                completed = (
-                                    record["answer"] in record["guesses"]
-                                    or len(record["guesses"]) >= 6
-                                )
-                        except GameError:
-                            completed = True
-                        if completed:
-                            data["reminder_status"] = "skipped"
-                        else:
-                            token = str(uuid4())
-                            data.update(
-                                {
-                                    "reminder_status": "claimed",
-                                    "reminder_claimed_day": day,
-                                    "reminder_claim_token": token,
-                                    "reminder_attempts": data.get(
-                                        "reminder_attempts", 0
-                                    )
-                                    + 1,
-                                }
-                            )
-                            deliveries.append(
-                                {"user_id": user_id, "claim_token": token}
-                            )
+                            await self._save(session, profile, state["history"])
+                    except GameError:
+                        daily = None
+                    if (
+                        daily is None
+                        or daily["answer"] in daily["guesses"]
+                        or len(daily["guesses"]) >= MAX_ATTEMPTS
+                    ):
+                        data["reminder_status"] = "skipped"
+                    else:
+                        token = str(uuid4())
+                        data.update(
+                            reminder_status="claimed",
+                            reminder_claimed_day=day,
+                            reminder_claim_token=token,
+                            reminder_attempts=data["reminder_attempts"] + 1,
+                        )
+                        deliveries.append({"user_id": user_id, "claim_token": token})
                     if data != original:
                         await session.execute(
                             update(settings_table)
@@ -884,10 +938,11 @@ class WordliStorage:
                         and data.get("reminder_attempts", 0) < MAX_REMINDER_ATTEMPTS
                     )
                     if allowed:
-                        local = retry_at.astimezone(ZoneInfo(data["reminder_timezone"]))
-                        allowed = local.date().isoformat() == data[
-                            "reminder_day"
-                        ] and time(5, 50) <= local.time() <= time(6, 10)
+                        start = _day_start(
+                            date.fromisoformat(data["reminder_day"]),
+                            ZoneInfo(data["reminder_timezone"]),
+                        )
+                        allowed = start <= retry_at <= start + REMINDER_GRACE
                     if allowed:
                         data["reminder_due_at"] = retry_at.astimezone(
                             timezone.utc

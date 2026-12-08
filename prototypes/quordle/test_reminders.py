@@ -5,6 +5,7 @@ import os
 import unittest
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import AsyncMock, Mock, call, patch
 from zoneinfo import ZoneInfo
 
@@ -29,19 +30,25 @@ ORIGIN = "https://games.example.org/"
 class ReminderTest(unittest.IsolatedAsyncioTestCase):
     """Проверяет расписание и различает ответы Telegram без внешних служб."""
 
-    def test_slots_dst_and_date(self) -> None:
+    def test_six_local_with_grace_and_dst(self) -> None:
         """Окно следует местным часам при переходе DST и смене суток."""
-        for name, month in (("Europe/Berlin", 1), ("Europe/Berlin", 7),
-                            ("Pacific/Auckland", 1)):
+        for name, month in (
+            ("Europe/Berlin", 1), ("Europe/Berlin", 7),
+            ("Asia/Yerevan", 7), ("Pacific/Auckland", 1),
+            ("Pacific/Kiritimati", 1), ("Pacific/Honolulu", 1),
+        ):
             with self.subTest(zone=name, month=month):
                 zone = ZoneInfo(name)
-                start = datetime(2026, month, 4, 5, 50, tzinfo=zone)
-                for minute in (-1, 0, 17, 18, 19, 20, 21):
-                    instant = (start + timedelta(minutes=minute)).astimezone(timezone.utc)
-                    due = [_reminder_day(instant, uid, name) for uid in range(1, 20)]
-                    expected = min(19, minute + 1) if 0 <= minute <= 20 else 0
-                    self.assertEqual(due.count(start.date()), expected)
-        self.assertIsNone(_reminder_day(NOW, 42, "Invalid/Missing"))
+                start = datetime(2026, month, 4, 6, tzinfo=zone)
+                for second in (-601, -1, 0, 1, 599, 600, 601):
+                    instant = (
+                        start + timedelta(seconds=second)
+                    ).astimezone(timezone.utc)
+                    expected = start.date() if 0 <= second <= 600 else None
+                    self.assertEqual(_reminder_day(instant, name), expected)
+        self.assertIsNone(_reminder_day(NOW, "Invalid/Missing"))
+        with self.assertRaises(ValueError):
+            _reminder_day(NOW.replace(tzinfo=None), "UTC")
 
     async def test_poll_interval_includes_processing(self) -> None:
         """Длительность обхода вычитается, а задержка никогда не отрицательна."""
@@ -219,7 +226,8 @@ class DatabaseReminderTest(unittest.IsolatedAsyncioTestCase):
             yield self.conn
 
         pool = AsyncMock(acquire=acquire, execute=self.conn.execute, fetch=self.conn.fetch)
-        self.storage = Storage(pool, QuordleEngine())
+        self.clock = NOW
+        self.storage = Storage(pool, QuordleEngine(), clock=lambda: self.clock)
         self.user = Player(42, "Тест")
         await self.conn.execute(
             """
@@ -242,9 +250,11 @@ class DatabaseReminderTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await storage.claim_reminder(42, NOW, allowed))
         mark = "select reminded_on from quordle_players where user_id = 42"
         self.assertIsNone(await self.conn.fetchval(mark))
-        # Профиль содержит только заявку: первое открытие игры всё равно работает.
+        # К моменту отправки первое открытие уже не тратит новую четвёрку.
         state = await storage.operate(self.user, "state", {})
         self.assertNotIn("reminder", state)
+        self.assertEqual(state["game"]["id"], f"{NOW.date()}:0")
+        self.assertEqual(state["revision"], 1)
         self.assertIsNone(await storage.claim_reminder(42, NOW, allowed))
         later = NOW + timedelta(seconds=10)
         await storage.finish_reminder(first, "retry", later)
@@ -279,8 +289,8 @@ class DatabaseReminderTest(unittest.IsolatedAsyncioTestCase):
             "select reminded_on from quordle_players where user_id = 42"
         ))
 
-    async def test_consent_and_utc_game_rechecked_before_send(self) -> None:
-        """Отзыв согласия и сыгранная UTC-партия отменяют выбранное сообщение."""
+    async def test_consent_and_local_game_rechecked_before_send(self) -> None:
+        """Учитывает отзыв согласия и партию именно за местную дату."""
         await self.conn.execute(
             "update quordle_players set timezone_name = 'Pacific/Auckland' where user_id = 42"
         )
@@ -293,13 +303,67 @@ class DatabaseReminderTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(await self.storage.claim_reminder(42, utc, {42}))
         profile = {}
-        self.storage.engine.bootstrap(profile, utc.date())
-        for answer in profile["history"][-1]["answers"]:
-            state = self.storage.engine.submit(profile, answer, utc.date())
-        self.assertEqual(state["game"]["status"], "won")
+        yesterday = local.date() - timedelta(days=1)
+        for day in (yesterday, local.date()):
+            self.storage.engine.bootstrap(profile, day)
+            for answer in profile["history"][-1]["answers"]:
+                state = self.storage.engine.submit(profile, answer, day)
+            self.assertEqual(state["game"]["status"], "won")
         await self.conn.execute(
             "update quordle_players set game_data = $1::jsonb, reminders_enabled = true "
             "where user_id = 42",
             profile,
         )
         self.assertIsNone(await self.storage.claim_reminder(42, utc, {42}))
+
+    async def test_saves_new_game_before_send_without_waiting_for_open(self) -> None:
+        """В первую секунду окна отправщик видит закоммиченную четвёрку."""
+        local = datetime(2026, 11, 24, 6, tzinfo=ZoneInfo("Pacific/Auckland"))
+        start = local.astimezone(timezone.utc)
+        yesterday = local.date() - timedelta(days=1)
+        profile: dict[str, Any] = {}
+        self.storage.engine.bootstrap(profile, yesterday)
+        answer = profile["history"][0]["answers"][0]
+        self.storage.engine.submit(profile, answer, yesterday)
+        old_game = dict(profile["history"][0])
+        await self.conn.execute(
+            "update quordle_players "
+            "set timezone_name = 'Pacific/Auckland', game_data = $1, revision = 12 "
+            "where user_id = $2",
+            profile, self.user.user_id,
+        )
+        bot = AsyncMock()
+
+        async def send(user_id: int, *args: Any, **kwargs: Any) -> ReminderDelivery:
+            """Не открывает игру: проверяет запись до вызова её API."""
+            self.assertFalse(self.conn.is_in_transaction())
+            row = await self.conn.fetchrow(
+                "select game_data, revision from quordle_players where user_id = $1",
+                user_id,
+            )
+            old, new = row["game_data"]["history"]
+            self.assertEqual(old, old_game)
+            self.assertEqual((new["day"], new["index"], new["guesses"]), (
+                local.date().isoformat(), 0, [],
+            ))
+            self.assertEqual(len(set(new["answers"])), 4)
+            self.assertEqual(row["revision"], 13)
+            return ReminderDelivery("sent")
+
+        bot.send_message.side_effect = send
+        locale = AsyncMock(return_value="ru")
+        before = start - timedelta(seconds=1)
+        await notify_due(
+            self.storage, bot, ORIGIN, {self.user.user_id}, lambda: before,
+            locale_reader=locale,
+        )
+        bot.send_message.assert_not_awaited()
+        await notify_due(
+            self.storage, bot, ORIGIN, {self.user.user_id}, lambda: start,
+            locale_reader=locale,
+        )
+        bot.send_message.assert_awaited_once()
+        self.clock = start
+        state = await self.storage.operate(self.user, "state", {})
+        self.assertEqual(state["game"]["id"], f"{local.date()}:0")
+        self.assertEqual(state["revision"], 13)

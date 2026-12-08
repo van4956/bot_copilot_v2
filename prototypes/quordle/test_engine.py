@@ -40,6 +40,11 @@ class QuordleEngineTest(unittest.TestCase):
         """Отправляет допустимое слово от текущего игрока."""
         return self.engine.submit(self.profile, word, self.day)
 
+    def next_day(self) -> dict:
+        """Открывает игру на следующий день без дополнительной партии."""
+        self.day += timedelta(days=1)
+        return self.engine.bootstrap(self.profile, self.day)
+
     def solve(self, attempts: int = 4) -> dict:
         """Завершает партию за указанное число ходов."""
         for _ in range(attempts - 4):
@@ -72,8 +77,10 @@ class QuordleEngineTest(unittest.TestCase):
                 self.move(bad)
         with self.assertRaises(GameError):
             self.engine.set_draft(self.profile, "123", self.day)
-        with self.assertRaises(GameError):
+        with self.assertRaises(GameError) as rejected:
             self.engine.next_game(self.profile, self.day)
+        self.assertEqual((rejected.exception.code, rejected.exception.status),
+                         ("daily_limit", 409))
         self.assertEqual(self.profile, before)
         self.move("актёр")
         state = self.move("АКТЕР")
@@ -151,7 +158,14 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual((stats["wins"], stats["average"]), (0, None))
         with self.assertRaises(GameError):
             self.move(answers[3])
-        self.engine.next_game(self.profile, self.day)
+        before = deepcopy(self.profile)
+        for _ in range(2):
+            with self.assertRaises(GameError) as rejected:
+                self.engine.next_game(self.profile, self.day)
+            self.assertEqual(rejected.exception.code, "daily_limit")
+        self.assertEqual(self.profile, before)
+        self.assertEqual(self.engine.bootstrap(self.profile, self.day), view)
+        self.next_day()
         for answer in answers:
             self.assertFalse(self.engine.can_define(self.profile, answer, self.day))
 
@@ -195,7 +209,7 @@ class QuordleEngineTest(unittest.TestCase):
         """Проверяет шкалу побед, накопление очков и порог пяти партий."""
         for number, points in enumerate((45, 40, 35, 30, 25, 20), start=1):
             if number > 1:
-                self.engine.next_game(self.profile, self.day)
+                self.next_day()
             view = self.solve(attempts=number + 3)
             self.assertEqual(view["game"]["result_score"], points)
             if number < 5:
@@ -209,7 +223,7 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual(stats["distribution"], [1] * 6)
         self.assertEqual((stats["win_streak"], stats["max_streak"]), (6, 6))
         self.assertEqual(stats["average"], 6.5)
-        self.engine.next_game(self.profile, self.day)
+        self.next_day()
         self.move(self.answers_now[0])
         for _ in range(8):
             view = self.move("АРГОН")
@@ -217,7 +231,7 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual(view["stats"]["score"], 101)
         self.assertEqual(view["stats"]["score_delta"], 2)
         self.assertEqual(view["stats"]["win_streak"], 0)
-        self.engine.next_game(self.profile, self.day)
+        self.next_day()
         for _ in range(9):
             view = self.move("АРГОН")
         self.assertEqual(view["game"]["result_score"], 0)
@@ -242,7 +256,7 @@ class QuordleEngineTest(unittest.TestCase):
         """Пять результатов по пять очков дают 13 рейтинга, а не 5 × 3."""
         for number in range(5):
             if number:
-                self.engine.next_game(self.profile, self.day)
+                self.next_day()
             self.move(self.answers_now[0])
             for _ in range(8):
                 view = self.move("АРГОН")
@@ -250,33 +264,30 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual(view["stats"]["score"], 13)
         self.assertIsNone(view["stats"]["score_delta"])
 
-    def test_cycle_and_utc_expiry_keep_word_progress(self) -> None:
+    def test_cycle_and_expiry_keep_word_progress(self) -> None:
         """Просрочка не проигрыш; новый полный цикл не обнуляет историю."""
         first = set(self.answers_now)
         solved = self.answers_now[0]
         self.move(solved)
         tomorrow = self.day + timedelta(days=1)
         before = deepcopy(self.profile)
-        with self.assertRaises(GameError):
+        with self.assertRaises(GameError) as stale:
             self.engine.submit(self.profile, "АРГОН", tomorrow)
+        self.assertEqual(stale.exception.code, "day_changed")
         self.assertEqual(self.profile, before)
         expired = self.engine.public_state(self.profile, tomorrow)
         self.assertEqual(expired["game"]["status"], "expired")
         self.assertIsNone(expired["game"]["result_score"])
-        self.assertTrue(self.engine.can_define(self.profile, solved, tomorrow))
-        for answer in self.answers_now[1:]:
+        for answer in self.answers_now:
             self.assertFalse(self.engine.can_define(self.profile, answer, tomorrow))
-        self.day = tomorrow
-        self.assertEqual(self.engine.bootstrap(self.profile, self.day), expired)
-        self.assertEqual(
-            expired["game"]["day"], (tomorrow - timedelta(days=1)).isoformat()
-        )
+        self.assertEqual(expired["game"]["day"], self.day.isoformat())
         self.assertEqual(expired["day"], tomorrow.isoformat())
         self.assertEqual(expired["expires_at"], "2026-11-23T00:00:00Z")
         self.assertEqual(self.profile, before)
         self.assertIsNone(expired["game"]["boards"][1]["answer"])
-        active = self.engine.next_game(self.profile, self.day)
+        active = self.next_day()
         self.assertEqual(active["game"]["id"], f"{tomorrow}:0")
+        self.assertEqual(active, self.engine.bootstrap(self.profile, self.day))
         self.assertIsNone(active["game"]["boards"][0]["answer"])
         self.assertFalse(self.engine.can_define(self.profile, solved, self.day))
         self.assertTrue(first.isdisjoint(self.answers_now))
@@ -285,7 +296,7 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual(active["stats"]["expired_solved_words"], 1)
         self.assertEqual(len(self.profile["deck"]), 2)
         self.solve()
-        state = self.engine.next_game(self.profile, self.day)
+        state = self.next_day()
         self.assertEqual(state["game"]["cycle"], 2)
         self.assertEqual(len(self.profile["deck"]), 6)
         self.assertEqual(len(self.profile["history"]), 3)
@@ -306,15 +317,45 @@ class QuordleEngineTest(unittest.TestCase):
         for _ in range(9):
             self.move("АРГОН")
         self.assertTrue(completed(self.profile, self.day))
-        self.engine.next_game(self.profile, self.day)
-        self.assertTrue(completed(self.profile, self.day))
-        self.solve()
         self.day += timedelta(days=1)
         self.assertFalse(completed(self.profile, self.day))
         state = self.engine.bootstrap(self.profile, self.day)
         self.assertEqual(state["game"]["id"], f"{self.day}:0")
         self.solve()
         self.assertTrue(completed(self.profile, self.day))
+
+    def test_legacy_extras_do_not_replace_today_result_or_change_stats(self) -> None:
+        """Вторая старая партия учитывается, но текущим остаётся первый итог."""
+        daily = self.solve()
+        first_answers = [board["answer"] for board in daily["game"]["boards"]]
+        self.engine._deal(self.profile, self.day, 1)
+        extra = self.profile["history"][-1]
+        extra["guesses"] = list(extra["answers"])
+        self.engine._deal(self.profile, self.day, 2)
+        self.profile["history"][-1]["draft"] = "ПА"
+        before = deepcopy(self.profile)
+
+        state = self.engine.bootstrap(self.profile, self.day)
+        self.assertEqual(state["game"], daily["game"])
+        self.assertEqual((state["stats"]["played"], state["stats"]["wins"]), (2, 2))
+        for answer in first_answers:
+            self.assertTrue(self.engine.can_define(self.profile, answer, self.day))
+        for answer in extra["answers"]:
+            self.assertFalse(self.engine.can_define(self.profile, answer, self.day))
+        with self.assertRaises(GameError) as finished:
+            self.move("АРГОН")
+        self.assertEqual(finished.exception.code, "game_finished")
+        with self.assertRaises(GameError):
+            self.engine.set_draft(self.profile, "А", self.day)
+        with self.assertRaises(GameError) as rejected:
+            self.engine.next_game(self.profile, self.day)
+        self.assertEqual(rejected.exception.code, "daily_limit")
+        self.assertEqual(before, self.profile)
+
+        active = self.next_day()
+        self.assertEqual(active["game"]["id"], f"{self.day}:0")
+        self.assertEqual(active["stats"]["played"], 2)
+        self.assertEqual(before["history"], self.profile["history"][:-1])
 
 
 if __name__ == "__main__":

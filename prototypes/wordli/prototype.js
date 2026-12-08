@@ -261,7 +261,7 @@
     /** Передаёт данные только на разрешённые адреса этого же приложения. */
     async function requestApi(fetchFunction, endpoint, payload, {signal = null} = {}) {
         const community = ['/api/settings', '/api/leaderboard', '/api/definition'].includes(endpoint);
-        if (!community && !['/api/state', '/api/guess', '/api/next', '/api/draft'].includes(endpoint)) throw new Error('Unsupported API endpoint');
+        if (!community && !['/api/state', '/api/guess', '/api/draft'].includes(endpoint)) throw new Error('Unsupported API endpoint');
         const controller = new AbortController();
         const abort = () => controller.abort();
         if (signal?.aborted) abort();
@@ -571,14 +571,12 @@
                 onState(state, 'draft');
                 return true;
             },
-            submit() { return changeGame(false); },
-            nextGame() { return changeGame(true); },
+            submit,
         };
 
-        function changeGame(advance) {
+        function submit() {
             return run(async () => {
-                if (!state || state.game.status === 'exhausted'
-                    || (advance ? !state.game.outcome : state.game.outcome)) return state;
+                if (!state || state.game.status === 'exhausted' || state.game.outcome) return state;
                 const history = store.read();
                 const current = activeRecord(history, state.game);
                 if (!current || signature(current.guesses) !== signature(state.game.guesses)) {
@@ -588,15 +586,14 @@
                 }
                 const before = signature(history);
                 try {
-                    const payload = {history, day: state.day, index: state.game.index ?? 0};
-                    if (!advance) payload.guess = state.game.draft;
-                    const next = await request(advance ? '/api/next' : '/api/guess', payload);
+                    const payload = {history, day: state.day, index: state.game.index ?? 0, guess: state.game.draft};
+                    const next = await request('/api/guess', payload);
                     if (signature(store.read()) !== before) {
                         const latest = await refreshLocked();
                         onMessage('Партия обновлена в другой вкладке.');
                         return latest;
                     }
-                    return accept(next, advance ? 'next' : 'guess');
+                    return accept(next, 'guess');
                 } catch (error) {
                     if (['day_changed', 'game_changed'].includes(error.code) && error.state) {
                         const next = signature(store.read()) === before
@@ -613,8 +610,11 @@
     /** Форматирует только показатели, вычисленные Python-сервером. */
     function formatStatistics(stats) {
         const decimal = new Intl.NumberFormat('ru-RU', {minimumFractionDigits: 1, maximumFractionDigits: 1});
+        const allWon = stats.played > 0 && stats.wins === stats.played;
+        const winRate = stats.played ? Math.round(100 * stats.wins / stats.played) : 0;
+        // После любого поражения округление не должно показывать 100%.
         return {
-            played: String(stats.played), 'win-rate': stats.played ? `${decimal.format(stats.win_rate)}%` : '0%',
+            played: String(stats.played), 'win-rate': `${Math.min(winRate, allWon ? 100 : 99)}%`,
             'win-streak': String(stats.win_streak), score: stats.score == null ? '—' : String(stats.score),
             average: stats.average === null ? '—' : decimal.format(stats.average),
             'max-streak': String(stats.max_streak),
@@ -637,6 +637,7 @@
         const keyboard = doc.getElementById('keyboard');
         const toast = doc.getElementById('toast');
         const shell = doc.querySelector('.app-shell');
+        const loading = doc.getElementById('game-loading');
         const screens = Object.fromEntries(['game', 'stats', 'settings', 'rules', 'formula', 'leaderboard', 'summary', 'exhausted', 'closed']
             .map(name => [name, doc.getElementById(`${name}-screen`)]));
         const confetti = doc.getElementById('confetti');
@@ -665,7 +666,6 @@
         let cursor = 0;
         let settings = null;
         let settingsBusy = false;
-        let timezoneRegistered = false;
         let leaderboardBusy = false;
         let leaderboardMeasure;
         const definitions = createDefinitionPopover(doc, (word, requestOptions) => requestApi(
@@ -885,9 +885,6 @@
             keyboard.replaceChildren(fragment);
             if (restoreFocus && screen === 'game') board.focus({preventScroll: true});
             board.setAttribute('aria-busy', String(client.busy || revealActive));
-            const replay = doc.querySelector('[data-action="next-game"]');
-            replay.disabled = !state?.game.outcome || client.busy || state?.availability?.exhausted === true;
-            replay.textContent = state?.availability?.exhausted ? 'Все слова сыграны' : 'Играть ещё раз';
         }
         function renderStatistics() {
             if (!state) return;
@@ -958,18 +955,6 @@
         }
         function communityRequest(endpoint, payload) {
             return requestApi(win.WordliTelegram.createAuthenticatedFetch(win), endpoint, payload);
-        }
-        async function registerTimezone() {
-            if (!serverMode || timezoneRegistered || settingsBusy) return;
-            timezoneRegistered = true;
-            settingsBusy = true;
-            renderReminder();
-            try {
-                const result = await communityRequest('/api/settings', {timezone: browserTimezone(win.Intl)});
-                settings = result.settings;
-            } catch (error) {
-                if (screen === 'settings') showMessage(error.message);
-            } finally { settingsBusy = false; renderReminder(); }
         }
         async function toggleReminder() {
             if (!serverMode || !settings || settingsBusy) return;
@@ -1054,23 +1039,31 @@
             screen = next;
             if (screen !== 'game') inputQueue = [];
             shell.classList.toggle('app-shell--closed', next === 'closed');
-            for (const [name, element] of Object.entries(screens)) element.hidden = name !== screen;
+            loading.hidden = screen !== 'game' || Boolean(state);
+            for (const [name, element] of Object.entries(screens)) {
+                element.hidden = name !== screen || (name === 'game' && !state);
+            }
             doc.body.dataset.screen = screen;
-            if (screen === 'game') board.focus({preventScroll: true});
+            if (screen === 'game' && state) board.focus({preventScroll: true});
             doc.querySelectorAll('[data-action="open-stats"], [data-action="open-settings"]').forEach(button => {
                 button.setAttribute('aria-pressed', String(button.dataset.action === `open-${screen}`
                     || (button.dataset.action === 'open-settings' && ['rules', 'formula', 'leaderboard'].includes(screen))));
             });
         }
+        function homeScreen() {
+            if (state?.game.status === 'exhausted') return 'exhausted';
+            return state?.game.outcome && summaryReady ? 'summary' : 'game';
+        }
         function returnToGame() {
-            showScreen(state?.game.status === 'exhausted' ? 'exhausted'
-                : state?.game.outcome && summaryReady ? 'summary' : 'game');
+            showScreen(homeScreen());
         }
         function refresh() {
             if (doc.visibilityState === 'hidden' || client.busy) return;
             lastRefreshAt = win.performance.now();
+            if (!state) loading.textContent = 'Загрузка…';
             client.refresh().catch(error => {
-                showMessage(error.message);
+                if (!state) loading.textContent = error.message;
+                if (state || screen !== 'game') showMessage(error.message);
                 win.clearTimeout(dayTimer);
                 dayTimer = win.setTimeout(refresh, 30000);
             });
@@ -1098,6 +1091,9 @@
         const options = {
             store, locks: win.navigator.locks,
             request: (endpoint, payload) => {
+                if (serverMode && endpoint === '/api/state') {
+                    payload = {...payload, timezone: browserTimezone(win.Intl)};
+                }
                 return requestApi(serverMode ? win.WordliTelegram.createAuthenticatedFetch(win) : win.fetch.bind(win), endpoint, payload);
             },
             validateState, normalizeDraft,
@@ -1109,18 +1105,15 @@
                 const changedRows = !previous || changedGame || signature(previous.game.guesses) !== signature(next.game.guesses);
                 state = next;
                 if (changedRows || (source === 'refresh' && previous?.game.draft !== next.game.draft)) cursor = draftCursor(next.game.draft);
-                if (next.settings && settings === null) settings = next.settings;
+                if (next.settings && !settingsBusy) settings = next.settings;
                 renderReminder();
-                if (serverMode && !timezoneRegistered) registerTimezone();
                 if (source !== 'draft') scheduleDayRefresh(next);
                 if (changedGame) {
                     inputQueue = [];
                     win.clearTimeout(endTimer);
                     stopConfetti();
                     summaryReady = false;
-                    if (['summary', 'game'].includes(screen)) showScreen('game');
                 }
-                if (changedDay) showMessage('Начался новый игровой день');
                 // Фоновое обновление той же партии не обрывает раскрытие букв.
                 if (revealActive && !changedRows) {
                     renderDraftRow();
@@ -1130,8 +1123,6 @@
                 renderKeyboard();
                 renderStatistics();
                 renderSummary();
-                if (next.game.status === 'exhausted' && ['game', 'summary'].includes(screen)) showScreen('exhausted');
-                else if (next.game.status !== 'exhausted' && screen === 'exhausted') returnToGame();
                 const justFinished = next.game.outcome && (!previous || changedGame || previous.game.outcome !== next.game.outcome);
                 if (justFinished) {
                     if (source === 'guess') {
@@ -1147,9 +1138,13 @@
                         }, 3500);
                     } else {
                         summaryReady = true;
-                        if (screen === 'game') showScreen('summary');
                     }
                 }
+                if (['game', 'summary', 'exhausted'].includes(screen)) {
+                    const nextScreen = homeScreen();
+                    if (!previous || changedGame || screen !== nextScreen) showScreen(nextScreen);
+                }
+                if (changedDay) showMessage('Начался новый игровой день');
             },
         };
         client = serverMode ? win.WordliTelegram.createServerGameClient(options) : createGameClient(options);
@@ -1242,7 +1237,6 @@
             else if (action === 'back-settings') showScreen('settings');
             else if (action === 'back-game' || action === 'reopen-app') returnToGame();
             else if (action === 'close-app') closeApplication();
-            else if (action === 'next-game') client.nextGame().catch(error => showMessage(error.message));
             else if (button.dataset.letter) editDraft('letter', button.dataset.letter);
             else if (button.dataset.keyAction === 'enter') submit();
             else if (button.dataset.keyAction === 'delete') editDraft('delete');
@@ -1305,7 +1299,7 @@
         renderBoard();
         renderKeyboard();
         showScreen(screen);
-        if (!['http:', 'https:'].includes(win.location.protocol)) showMessage('Локальный игровой сервер недоступен');
+        if (!['http:', 'https:'].includes(win.location.protocol)) loading.textContent = 'Локальный игровой сервер недоступен';
         else refresh();
         return client;
     }

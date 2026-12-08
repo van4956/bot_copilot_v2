@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -105,6 +106,15 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             signed = host | {"X-Telegram-Init-Data": signed_data(123, token)}
             response = await client.post("/api/state", json={}, headers=signed)
             self.assertEqual(await response.json(), {"revision": 1})
+            timezone_request = {"timezone": "Asia/Yerevan"}
+            response = await client.post(
+                "/api/state", json=timezone_request, headers=signed
+            )
+            self.assertEqual(response.status, 200)
+            player, action, payload = storage.operate.await_args.args
+            self.assertEqual((player.user_id, action, payload), (
+                123, "state", timezone_request,
+            ))
             spoofed = signed | {"Origin": "https://elsewhere.test"}
             response = await client.post("/api/state", json={}, headers=spoofed)
             self.assertEqual(response.status, 403)
@@ -170,6 +180,23 @@ class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
         connection.executemany.assert_not_awaited()
 
 
+class DailyGuardTest(unittest.IsolatedAsyncioTestCase):
+    """Проверяет запрет повторной партии до записи профиля."""
+
+    async def test_old_next_call_never_writes_to_database(self) -> None:
+        """Старые клиенты не открывают дополнительную партию."""
+        pool = MagicMock()
+        storage = Storage(pool, QuordleEngine())
+        with self.assertRaises(GameError) as declined:
+            await storage.operate(
+                Player(42, "Автотест"), "next", {"revision": 12}
+            )
+        self.assertEqual((declined.exception.code, declined.exception.status), (
+            "daily_limit", 409,
+        ))
+        pool.acquire.assert_not_called()
+
+
 @unittest.skipUnless(
     os.getenv("QUORDLE_RUN_DB_TESTS") == "1", "Требуется выделенный Docker PostgreSQL"
 )
@@ -192,7 +219,8 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
             max_size=3,
             timeout=5,
         )
-        self.storage = Storage(self.pool, QuordleEngine())
+        self.clock = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+        self.storage = Storage(self.pool, QuordleEngine(), clock=lambda: self.clock)
         await self.storage.initialise_test_database()
         self.player = Player(-(uuid4().int % (1 << 50) + 100), "Автотест")
 
@@ -203,11 +231,12 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
                 "delete from quordle_players where user_id = $1", self.player.user_id
             )
 
-    async def test_state_duplicate_draft_partial_and_next(self) -> None:
-        """Совмещает восстановление, дубль, результат 3/4 и новую партию."""
+    async def test_state_duplicate_partial_and_local_rollover(self) -> None:
+        """Восстанавливает единственную партию и открывает новую в местные 06:00."""
         player = self.player
         operate = self.storage.operate
-        first = await operate(player, "state", {})
+        first = await operate(player, "state", {"timezone": "Asia/Yerevan"})
+        self.assertEqual(first["expires_at"], "2026-11-25T02:00:00Z")
         self.assertTrue(all(board["answer"] is None for board in first["game"]["boards"]))
         self.assertNotIn("history", first)
         self.assertNotIn("deck", first)
@@ -259,7 +288,46 @@ class DatabaseTest(unittest.IsolatedAsyncioTestCase):
         for board in game["boards"]:
             self.assertTrue(await can_define(player.user_id, board["answer"]))
         self.assertFalse(await can_define(player.user_id, filler))
-        new = await operate(player, "next", {"revision": state["revision"]})
+        with self.assertRaises(GameError) as declined:
+            await operate(player, "next", {"revision": state["revision"]})
+        self.assertEqual((declined.exception.code, declined.exception.status), (
+            "daily_limit", 409,
+        ))
+        next_start = datetime(2026, 11, 25, 2, tzinfo=timezone.utc)
+        self.clock = next_start - timedelta(seconds=1)
+        still_finished = await operate(player, "state", {})
+        self.assertEqual(still_finished["game"], game)
+        self.assertEqual(still_finished["revision"], state["revision"])
+        self.clock = next_start
+        with self.assertRaises(GameError) as stale:
+            await operate(player, "guess", accepted)
+        self.assertEqual(stale.exception.code, "day_changed")
+        new = await operate(player, "state", {})
         self.assertEqual(new["game"]["attempts"], 0)
+        self.assertEqual(new["game"]["id"], "2026-11-25:0")
+        self.assertEqual(new["revision"], state["revision"] + 1)
+        with self.assertRaises(RevisionConflict):
+            await operate(player, "guess", accepted)
+        self.assertEqual((await operate(player, "state", {}))["game"], new["game"])
         for answer in answers:
             self.assertFalse(await can_define(player.user_id, answer))
+
+    async def test_first_game_uses_browser_zone_before_dealing(self) -> None:
+        """Сохраняет часовой пояс до выбора даты и не откатывает прогресс."""
+        self.clock = datetime(2026, 11, 24, 4, 30, tzinfo=timezone.utc)
+        operate = self.storage.operate
+        first = await operate(self.player, "state", {"timezone": "Pacific/Honolulu"})
+        self.assertEqual(first["day"], "2026-11-23")
+        self.assertEqual(first["expires_at"], "2026-11-24T16:00:00Z")
+        same = await operate(self.player, "state", {})
+        self.assertEqual(same["game"], first["game"])
+        self.assertEqual(same["settings"]["timezone"], "Pacific/Honolulu")
+        other = await operate(
+            self.player, "state", {"timezone": "Pacific/Kiritimati"}
+        )
+        self.assertEqual(other["game"]["id"], "2026-11-24:0")
+        returning = await operate(
+            self.player, "state", {"timezone": "Pacific/Honolulu"}
+        )
+        self.assertEqual(returning["game"], other["game"])
+        self.assertEqual(returning["expires_at"], "2026-11-25T16:00:00Z")

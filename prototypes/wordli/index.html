@@ -30,7 +30,8 @@
       </nav>
     </header>
 
-    <main id="game-screen" class="screen screen--game" aria-label="Игра 5 букв">
+    <p id="game-loading" class="game-loading" role="status">Загрузка…</p>
+    <main id="game-screen" class="screen screen--game" aria-label="Игра 5 букв" hidden>
       <div id="board" class="board" role="grid" aria-label="Игровое поле: 6 попыток по 5 букв" aria-rowcount="6" aria-colcount="5"></div>
       <div id="keyboard" class="keyboard" role="group" aria-label="Клавиатура"></div>
     </main>
@@ -65,13 +66,12 @@
         <h1 id="settings-title">Настройки</h1>
         <span class="heading-spacer" aria-hidden="true"></span>
       </div>
-      <div class="settings-block reminder-block">
+      <div class="settings-block">
         <div class="reminder-heading">
           <h2>Напоминание</h2>
           <button id="reminder-toggle" class="reminder-switch" type="button" role="switch" aria-checked="false" aria-label="Ежедневное напоминание сыграть" data-action="toggle-reminder" disabled><span></span></button>
         </div>
-        <time id="next-word-countdown" class="next-word-countdown" aria-label="До нового слова">00:00:00</time>
-        <p class="reminder-caption">до нового слова</p>
+        <p class="rules-link-caption reminder-caption">о новом слове</p>
       </div>
       <button class="settings-block rules-link" type="button" data-action="open-rules">
         <span class="rules-link-title">Правила</span>
@@ -148,7 +148,7 @@
       </div>
       <article class="rules-content">
         <h2>Правила игры «5 букв»</h2>
-        <p>Мы загадываем существительное из пяти букв в единственном числе.</p>
+        <p>Мы загадываем существительное из пяти букв в единственном числе. В день доступно одно новое слово.</p>
         <p>На разгадку у вас шесть попыток. После каждой попытки цвет букв меняется. Вот что означают цвета.</p>
         <hr>
         <div class="rules-example" role="img" aria-label="МЫСЛЬ: М, Л, Ь — белые; Ы, С — серые">
@@ -172,10 +172,13 @@
       <h1 id="result-title" class="summary-title"></h1>
       <p id="result-text" class="summary-text"></p>
       <div id="progress-chain" class="progress-chain" role="list" aria-label="Цепочка отгаданных слов"></div>
-      <button class="primary-button replay-button" type="button" data-action="next-game">Играть ещё раз</button>
       <div id="result-attempts" class="attempts-card">
         <p>Количество попыток:</p>
         <div class="attempts-value"><strong id="result-attempt-count">0</strong><span>/6</span></div>
+      </div>
+      <div class="next-word-card">
+        <time id="next-word-countdown" class="next-word-countdown" aria-label="До нового слова">00:00:00</time>
+        <p class="rules-link-caption next-word-caption">до нового слова</p>
       </div>
     </section>
 

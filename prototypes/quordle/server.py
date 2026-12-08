@@ -191,7 +191,7 @@ def create_app(
         """Проверяет источник и вызывает разрешённую игровую операцию."""
         action = request.match_info["action"]
         fields = {
-            "state": set(),
+            "state": {"timezone"},
             "draft": {"draft", "revision"},
             "guess": {"word", "revision", "request_id"},
             "next": {"revision", "request_id"},

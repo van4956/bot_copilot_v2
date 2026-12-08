@@ -445,7 +445,8 @@ button:focus-visible {
   flex-direction: column;
 }
 
-.settings-block {
+.settings-block,
+.next-word-card {
   width: 100%;
   padding: 25px 24px;
   border-radius: 26px;
@@ -460,6 +461,7 @@ button:focus-visible {
 }
 
 .reminder-heading h2 { margin: 0; font-size: 25px; font-weight: 400; }
+.reminder-caption { margin: 9px 0 0; }
 
 .reminder-switch {
   flex: 0 0 60px;
@@ -538,9 +540,10 @@ button:focus-visible {
 .leaderboard-self .leaderboard-name { font-weight: 500; }
 .leaderboard-separator td { height: 15px; padding: 0; border-top: 0; }
 
+.next-word-card { margin-top: 22px; }
+
 .next-word-countdown {
   display: block;
-  margin-top: 22px;
   font-size: clamp(36px, 10vw, 46px);
   font-weight: 500;
   line-height: 1.2;
@@ -548,13 +551,7 @@ button:focus-visible {
   text-align: center;
 }
 
-.reminder-caption {
-  margin: 12px 0 0;
-  color: #929292;
-  font-size: 17px;
-  line-height: 1.3;
-  text-align: center;
-}
+.next-word-caption { margin: 12px 0 0; }
 
 .rules-link {
   position: relative;
@@ -683,8 +680,6 @@ button:focus-visible {
 .progress-word--pending { display: inline-flex; align-items: center; justify-content: center; gap: 3px; }
 .progress-placeholder { flex: 0 0 5px; width: 5px; height: 5px; border-radius: 50%; background: #555555; }
 .progress-node.is-complete .progress-word { color: #e7e7e7; }
-
-.primary-button.replay-button { min-height: 65px; border-radius: 22px; font-size: 21px; font-weight: 400; }
 
 .attempts-card {
   margin-top: 29px;
