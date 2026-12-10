@@ -8,8 +8,8 @@
   <meta name="referrer" content="no-referrer">
   <title>КВОРДЛИ</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="quordle.css?v=17">
-  <script src="quordle.js?v=14" defer></script>
+  <link rel="stylesheet" href="quordle.css?v=19">
+  <script src="quordle.js?v=16" defer></script>
 </head>
 <body data-screen="game">
   <div class="app-shell">
@@ -87,6 +87,13 @@
         <span class="rules-link-caption">топ участников</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
       </button>
+      <div class="settings-block">
+        <div class="reminder-heading">
+          <h2 id="enter-side-title">Кнопка ввода</h2>
+          <button id="enter-side-toggle" class="reminder-switch" type="button" role="switch" aria-checked="true" aria-labelledby="enter-side-title" aria-describedby="enter-side-caption" data-action="toggle-enter-side"><span></span></button>
+        </div>
+        <p id="enter-side-caption" class="rules-link-caption reminder-caption">удаление слева, ввод справа</p>
+      </div>
     </section>
 
     <section id="formula-screen" class="screen screen--formula" aria-labelledby="formula-title" hidden>

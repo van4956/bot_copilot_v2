@@ -14,7 +14,7 @@ from typing import Any
 
 WORD_LENGTH = 5
 MAX_ATTEMPTS = 6
-MIN_RATED_GAMES = 5
+MIN_GAMES_FOR_ZERO_SCORE = 5
 MAX_HISTORY_RECORDS = 5000
 # Совместимость с проверками и сохранениями первого локального этапа.
 MAX_HISTORY_DAYS = MAX_HISTORY_RECORDS
@@ -84,11 +84,9 @@ def calculate_score(
     max_streak: int,
     pool_size: int,
 ) -> int | None:
-    """Считает целые очки прогресса и качества после пяти партий."""
-    if played < MIN_RATED_GAMES:
-        return None
-    if not wins or average is None:
-        return 0
+    """Считает очки с первой победы, сохраняя ноль за пять поражений."""
+    if not played or not wins or average is None:
+        return 0 if played >= MIN_GAMES_FOR_ZERO_SCORE else None
     progress = sqrt(min(played, pool_size) / pool_size)
     quality = (7 - average) / 6
     series = sqrt(min(max_streak, pool_size) / pool_size)

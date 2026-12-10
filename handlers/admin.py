@@ -5,12 +5,13 @@ import math
 from typing import Any, Iterable
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, StateFilter, or_f
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    CallbackQuery, Message, MessageEntity, ReplyKeyboardMarkup, ReplyKeyboardRemove,
+    CallbackQuery, InlineKeyboardMarkup, Message, MessageEntity,
+    ReplyKeyboardMarkup, ReplyKeyboardRemove,
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,15 +41,21 @@ CHANGE_PREFIX = "recipe_change_v2_"
 LEGACY_PREFIXES = ("delete_", "change_")
 ASSORTMENT_BUTTON = "Ассортимент 📖"
 ADD_RECIPE_BUTTON = "Добавить 📃"
-SYNC_COOKBOOK_BUTTON = "Синхронизировать 🔄"
+SYNC_COOKBOOK_BUTTON = "Синхрон 🔄"
+LEGACY_SYNC_COOKBOOK_BUTTON = "Синхронизировать 🔄"
 USERS_BUTTON = "Информация 👨‍👩‍👦‍👦"
 ADMIN_BACK_BUTTON = "Назад на главную ↩️"
+USERS_PAGE_PREFIX = "admin_users_page:"
+USERS_BACK = "admin_users_back"
+USERS_PER_PAGE = 33
+USERS_TITLE = "Информация зарегистрированных пользователей:"
 
 
 async def admin_callback_allowed(callback: CallbackQuery, bot: Bot) -> bool:
     """Разрешает административные кнопки только администратору в личном чате."""
-    if not (callback.data or "").startswith(
-        (DELETE_PREFIX, CHANGE_PREFIX, *LEGACY_PREFIXES)
+    data = callback.data or ""
+    if data != USERS_BACK and not data.startswith(
+        (DELETE_PREFIX, CHANGE_PREFIX, *LEGACY_PREFIXES, USERS_PAGE_PREFIX)
     ):
         return False
     allowed = (
@@ -129,7 +136,7 @@ def _snapshot(recipe: Any) -> dict[str, Any]:
     }
 
 
-@admin_router.message(Command("a"))
+@admin_router.message(Command("a", "а", ignore_case=True))
 async def cmd_admin(
     message: Message, bot: Bot, workflow_data: dict | None = None
 ) -> None:
@@ -149,37 +156,45 @@ async def cmd_ping_bot(
     await message.reply(f"ping-{counter}")
 
 
-def _split_plain_line(line: str, limit: int) -> list[str]:
-    """Разбивает слишком длинную строку по допустимому числу символов."""
-    result = []
-    current = []
-    size = 0
-    for character in line:
-        width = len(character.encode("utf-16-le")) // 2
-        if size + width > limit:
-            result.append("".join(current))
-            current = []
-            size = 0
-        current.append(character)
-        size += width
-    if current:
-        result.append("".join(current))
-    return result or [""]
+def _utf16_length(text: str) -> int:
+    """Считает длину текста для разметки Telegram."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _fit_user_line(line: str, width: int) -> str:
+    """Сокращает только аномально длинную строку, не разрывая Unicode."""
+    if _utf16_length(line) <= width:
+        return line
+    encoded = line.encode("utf-16-le")[: (width - 1) * 2]
+    return encoded.decode("utf-16-le", errors="ignore") + "…"
 
 
 def _user_summary_messages(
     users: Iterable[Any], limit: int = 4000, *, admin_ids: Iterable[int] = (),
 ) -> list[tuple[str, list[MessageEntity]]]:
-    """Разбивает сводку и сохраняет разметку отдельных участков строк."""
-    if limit < 2:
+    """Делит список на страницы с целыми строками и итоговым диапазоном."""
+    heading = f"{USERS_TITLE}\n\n"
+    heading_width = _utf16_length(heading)
+    if limit <= heading_width:
         raise ValueError("Слишком короткий лимит сообщения")
     users = list(users)
-    id_width = max((len(str(user.user_id)) for user in users), default=1)
+    if not users:
+        return [(heading + "Всего 0 пользователей", [])]
+    total = len(users)
+    id_width = max(len(str(user.user_id)) for user in users)
     active_admins = set(admin_ids)
-    lines: list[tuple[str, list[MessageEntity]]] = [
-        ("Информация зарегистрированных пользователей:", []), ("", []),
-    ]
-    for user in users:
+    messages: list[tuple[str, list[MessageEntity]]] = []
+    lines: list[str] = []
+    entities: list[MessageEntity] = []
+    size = heading_width
+    first = 1
+
+    def save(last: int) -> None:
+        """Сохраняет страницу и дописывает её диапазон в резерв сообщения."""
+        footer = f"{first} - {last} пользователя из {total}"
+        messages.append((heading + "\n".join(lines) + "\n\n" + footer, entities))
+
+    for position, user in enumerate(users, start=1):
         status = (
             "a" if user.user_id in active_admins
             else "m" if user.status == "member" else "k"
@@ -189,64 +204,54 @@ def _user_summary_messages(
         prefix = f"{identifier} | "
         middle = f"{status} - {user.locale}"
         before_username = f"{prefix}{middle} | "
-        entities = [MessageEntity(
-            type="code", offset=len(prefix.encode("utf-16-le")) // 2,
-            length=len(middle.encode("utf-16-le")) // 2,
-        )]
+        full_line = f"{before_username}@{username}"
+        line = _fit_user_line(full_line, limit - heading_width)
+        width = _utf16_length(line)
+        if lines and (len(lines) >= USERS_PER_PAGE or size + 1 + width > limit):
+            save(position - 1)
+            lines = []
+            entities = []
+            size = heading_width
+            first = position
+        offset = size + int(bool(lines))
+        code_start = _utf16_length(prefix)
+        code_length = _utf16_length(middle)
+        if code_start + code_length <= width:
+            entities.append(MessageEntity(
+                type="code", offset=offset + code_start, length=code_length,
+            ))
         if (
             5 <= len(username) <= 32 and username.isascii()
             and username[0].isalpha() and username.replace("_", "").isalnum()
+            and line == full_line
         ):
             entities.append(MessageEntity(
-                type="mention", offset=len(before_username.encode("utf-16-le")) // 2,
+                type="mention", offset=offset + _utf16_length(before_username),
                 length=len(username) + 1,
             ))
-        lines.append((f"{before_username}@{username}", entities))
-    if users:
-        lines.append(("", []))
-    lines.append(("Всего {count} пользователей".format(count=len(users)), []))
-    messages = []
-    current = []
-    current_entities = []
-    size = 0
-    for line, entities in lines:
-        line_offset = 0
-        for part in _split_plain_line(line, limit):
-            width = len(part.encode("utf-16-le")) // 2
-            separator = int(bool(current))
-            if size + separator + width > limit:
-                if any(current):
-                    messages.append(("\n".join(current), current_entities))
-                current = []
-                current_entities = []
-                size = 0
-                separator = 0
-            for entity in entities:
-                start = max(entity.offset, line_offset)
-                end = min(entity.offset + entity.length, line_offset + width)
-                if start >= end:
-                    continue
-                if entity.type == "mention" and end - start != entity.length:
-                    continue
-                current_entities.append(entity.model_copy(update={
-                    "offset": size + separator + start - line_offset,
-                    "length": end - start,
-                }))
-            current.append(part)
-            size += separator + width
-            line_offset += width
-    if any(current):
-        messages.append(("\n".join(current), current_entities))
+        lines.append(line)
+        size = offset + width
+    save(total)
     return messages
 
 
 def split_user_messages(
     users: Iterable[Any], limit: int = 4000, *, admin_ids: Iterable[int] = (),
 ) -> list[str]:
-    """Разбивает полный список пользователей без изменения обычного текста."""
+    """Возвращает текст страниц без разметки Telegram."""
     return [
         text for text, _ in _user_summary_messages(users, limit, admin_ids=admin_ids)
     ]
+
+
+def _users_keyboard(page: int, total: int) -> InlineKeyboardMarkup:
+    """Строит зацикленные стрелки и кнопку выхода из списка."""
+    buttons = {}
+    if total > 1:
+        buttons["<<"] = f"{USERS_PAGE_PREFIX}{(page - 1) % total}"
+        buttons[">>"] = f"{USERS_PAGE_PREFIX}{(page + 1) % total}"
+    buttons[ADMIN_BACK_BUTTON] = USERS_BACK
+    return get_callback_btns(btns=buttons, sizes=(2, 1) if total > 1 else (1,))
 
 
 @admin_router.message(
@@ -257,13 +262,59 @@ async def get_users_info(
     message: Message, session: AsyncSession,
     workflow_data: dict | None = None,
 ) -> None:
-    """Отправляет полный список пользователей частями."""
+    """Открывает первую страницу списка зарегистрированных пользователей."""
     active_bot = getattr(message, "bot", None)
     admin_ids = getattr(active_bot, "admin_list", ()) or ()
-    for text, entities in _user_summary_messages(
+    pages = _user_summary_messages(
         await orm_get_users(session), admin_ids=admin_ids,
+    )
+    text, entities = pages[0]
+    await message.answer(
+        text, parse_mode=None, entities=entities,
+        reply_markup=_users_keyboard(0, len(pages)),
+    )
+
+
+@admin_router.callback_query(F.data.startswith(USERS_PAGE_PREFIX))
+async def turn_users_page(
+    callback: CallbackQuery, bot: Bot, session: AsyncSession,
+) -> None:
+    """Перелистывает список в том же сообщении без хранения состояния."""
+    data = callback.data or ""
+    number = data.removeprefix(USERS_PAGE_PREFIX)
+    if not (
+        data.startswith(USERS_PAGE_PREFIX)
+        and 1 <= len(number) <= 9 and number.isascii() and number.isdecimal()
+        and isinstance(callback.message, Message)
     ):
-        await message.answer(text, parse_mode=None, entities=entities)
+        await callback.answer("Некорректная кнопка", show_alert=True)
+        return
+    pages = _user_summary_messages(
+        await orm_get_users(session), admin_ids=getattr(bot, "admin_list", ()) or (),
+    )
+    page = int(number) % len(pages)
+    text, entities = pages[page]
+    try:
+        await callback.message.edit_text(
+            text, parse_mode=None, entities=entities,
+            reply_markup=_users_keyboard(page, len(pages)),
+        )
+    except TelegramBadRequest as error:
+        if "message is not modified" not in error.message.casefold():
+            raise
+    await callback.answer()
+
+
+@admin_router.callback_query(F.data == USERS_BACK)
+async def close_users(callback: CallbackQuery, state: FSMContext) -> None:
+    """Убирает список и возвращает штатную главную панель."""
+    await callback.answer()
+    if isinstance(callback.message, Message):
+        try:
+            await callback.message.delete()
+        except TelegramAPIError:
+            logger.info("Старое сообщение списка пользователей недоступно")
+        await exit_recipe_editor(callback.message, state)
 
 
 @admin_router.message(F.text.in_({ASSORTMENT_BUTTON, "Ассортимент Книги"}))
@@ -317,7 +368,7 @@ def format_sync_result(result: SyncResult) -> str:
     if result.changed:
         lines.append(
             f"Пропущено переводов из-за изменения оригинала: {result.changed}."
-            " Нажмите «Синхронизировать 🔄» ещё раз."
+            f" Нажмите «{SYNC_COOKBOOK_BUTTON}» ещё раз."
         )
     if result.deleted:
         lines.append(
@@ -326,7 +377,10 @@ def format_sync_result(result: SyncResult) -> str:
     return "\n".join(lines)
 
 
-@admin_router.message(StateFilter(None), F.text == SYNC_COOKBOOK_BUTTON)
+@admin_router.message(
+    StateFilter(None),
+    F.text.in_({SYNC_COOKBOOK_BUTTON, LEGACY_SYNC_COOKBOOK_BUTTON}),
+)
 async def synchronize_cookbook(
     message: Message, bot: Bot, session: AsyncSession,
 ) -> None:

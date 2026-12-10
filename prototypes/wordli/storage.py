@@ -44,7 +44,6 @@ from .engine import (
     DAILY_LIMIT_MESSAGE,
     MAX_ATTEMPTS,
     MAX_GAMES_PER_DAY,
-    MIN_RATED_GAMES,
     GameError,
     LocalGameEngine,
     normalize_draft,
@@ -721,7 +720,7 @@ class WordliStorage:
             except GameError:
                 # Повреждённый профиль не меняем и не включаем в публичную доску.
                 continue
-            if stats["played"] < MIN_RATED_GAMES or stats["score"] is None:
+            if not stats["wins"] or stats["score"] is None:
                 continue
             participants.append(
                 {

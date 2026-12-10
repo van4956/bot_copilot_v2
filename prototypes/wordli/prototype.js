@@ -3,6 +3,7 @@
     'use strict';
 
     const STORAGE_KEY = 'wordli.local.v01';
+    const ENTER_SIDE_KEY = 'wordli.enter-side';
     const WORD_LENGTH = 5;
     const ROW_COUNT = 6;
     const LEADERBOARD_NAME_LIMIT = 14;
@@ -879,9 +880,9 @@
             KEYBOARD_ROWS.forEach((letters, index) => {
                 const row = doc.createElement('div');
                 row.className = `keyboard-row keyboard-row--${index + 1}`;
-                if (index === 2) row.appendChild(makeKey('', 'enter'));
+                if (index === 2) row.appendChild(makeKey('', enterRight ? 'delete' : 'enter'));
                 for (const letter of letters) row.appendChild(makeKey(letter));
-                if (index === 2) row.appendChild(makeKey('', 'delete'));
+                if (index === 2) row.appendChild(makeKey('', enterRight ? 'enter' : 'delete'));
                 fragment.appendChild(row);
             });
             keyboard.replaceChildren(fragment);
@@ -960,6 +961,18 @@
             toggle.setAttribute('aria-label', serverMode ? 'Ежедневное напоминание сыграть' : 'Напоминания доступны в Telegram');
             toggle.setAttribute('aria-busy', String(settingsBusy));
         }
+        function renderEnterSide() {
+            doc.getElementById('enter-side-toggle').setAttribute('aria-checked', String(enterRight));
+            doc.getElementById('enter-side-caption').textContent = enterRight
+                ? 'удаление слева, ввод справа' : 'ввод слева, удаление справа';
+        }
+        function toggleEnterSide() {
+            enterRight = !enterRight;
+            try { storage?.setItem(ENTER_SIDE_KEY, enterRight ? 'right' : 'left'); }
+            catch (_) { /* Выбор остаётся на текущей странице. */ }
+            renderEnterSide();
+            renderKeyboard();
+        }
         function communityRequest(endpoint, payload) {
             return requestApi(win.WordliTelegram.createAuthenticatedFetch(win), endpoint, payload);
         }
@@ -1033,8 +1046,8 @@
                 doc.getElementById('leaderboard-rows').replaceChildren(fragment);
                 table.hidden = !rating.rows.length;
                 fitLeaderboardNames();
-                status.textContent = !rating.rows.length ? 'Пока нет участников с пятью завершёнными играми.'
-                    : !rating.self_eligible ? 'Для участия завершите 5 игр.' : '';
+                status.textContent = !rating.rows.length ? 'Пока нет участников с победами.'
+                    : !rating.self_eligible ? 'Для участия отгадайте хотя бы одно слово.' : '';
             } catch (error) { status.textContent = error.message; }
             finally { leaderboardBusy = false; }
         }
@@ -1091,9 +1104,13 @@
             if (!countdownTimer) countdownTimer = win.setInterval(updateCountdown, 1000);
         }
 
-        let storage;
+        let storage = null;
+        let enterRight = true;
         const serverMode = win.WORDLI_MODE === 'telegram';
-        if (!serverMode) { try { storage = win.localStorage; } catch (_) { storage = null; } }
+        try {
+            storage = win.localStorage;
+            enterRight = storage.getItem(ENTER_SIDE_KEY) !== 'left';
+        } catch (_) { /* Без хранилища ввод по умолчанию справа. */ }
         const store = serverMode ? null : createHistoryStore(storage, message => showMessage(message));
         const options = {
             store, locks: win.navigator.locks,
@@ -1241,6 +1258,7 @@
             else if (action === 'open-formula') showScreen('formula');
             else if (action === 'open-leaderboard') { showScreen('leaderboard'); loadLeaderboard(); }
             else if (action === 'toggle-reminder') toggleReminder();
+            else if (action === 'toggle-enter-side') toggleEnterSide();
             else if (action === 'back-settings') showScreen('settings');
             else if (action === 'back-game' || action === 'reopen-app') returnToGame();
             else if (action === 'close-app') closeApplication();
@@ -1305,6 +1323,7 @@
         });
         renderBoard();
         renderKeyboard();
+        renderEnterSide();
         showScreen(screen);
         if (!['http:', 'https:'].includes(win.location.protocol)) loading.textContent = 'Локальный игровой сервер недоступен';
         else refresh();

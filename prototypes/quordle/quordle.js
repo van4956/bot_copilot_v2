@@ -23,6 +23,7 @@
   const streakUnits = {one: 'игра', few: 'игры'};
   const keyElements = new Map();
   const actionKeys = new Map();
+  const enterSideKey = 'quordle.enter-side';
   // Те же линейные пиктограммы, что на клавиатуре «5БУКВ».
   const keyIcons = {
     '↵': '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7"/></svg>',
@@ -37,6 +38,9 @@
   let queue = Promise.resolve(), busy = false, draftTimer, toastTimer, ratingGeneration = 0;
   let invalid = false, definitionToken = 0, anchor = null, hoverTimer, rolloverRetryAt = 0;
   let serverClock = null;
+  let enterOnRight = true;
+  try { enterOnRight = localStorage.getItem(enterSideKey) !== 'left'; }
+  catch (_) { /* Без хранилища ввод по умолчанию справа. */ }
   function browserTimezone() {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; }
     catch (_) { return undefined; }
@@ -183,6 +187,27 @@
       $('keyboard').append(line);
     }
     drawActionKeys();
+  }
+  function renderEnterSide() {
+    const enter = actionKeys.get('↵').parentElement;
+    const erase = actionKeys.get('⌫').parentElement;
+    const row = enter.parentElement;
+    if (enterOnRight) {
+      row.prepend(erase);
+      row.append(enter);
+    } else {
+      row.prepend(enter);
+      row.append(erase);
+    }
+    $('enter-side-toggle').setAttribute('aria-checked', String(enterOnRight));
+    $('enter-side-caption').textContent = enterOnRight
+      ? 'удаление слева, ввод справа' : 'ввод слева, удаление справа';
+  }
+  function toggleEnterSide() {
+    enterOnRight = !enterOnRight;
+    try { localStorage.setItem(enterSideKey, enterOnRight ? 'right' : 'left'); }
+    catch (_) { /* В текущем окне раскладка всё равно переключится. */ }
+    renderEnterSide();
   }
   function playedLetters(boards) {
     const letters = new Set();
@@ -497,6 +522,7 @@
     else if (action === 'back-settings') setScreen('settings');
     else if (action === 'back-game' || action === 'reopen-app') home();
     else if (action === 'toggle-reminder') toggleReminder();
+    else if (action === 'toggle-enter-side') toggleEnterSide();
     else if (action === 'close-app') closeApp();
     else if (action === 'reload') reload();
   });
@@ -540,6 +566,7 @@
   window.addEventListener('resize', placeDefinition);
   window.addEventListener('scroll', placeDefinition, {passive: true});
   makeKeys();
+  renderEnterSide();
   setInterval(updateClock, 1000);
   function ready() {
     tg = window.Telegram?.WebApp;
