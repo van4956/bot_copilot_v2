@@ -103,7 +103,7 @@
         value.rows.forEach(row => {
             if (!row || typeof row.name !== 'string' || row.name.length > 256
                 || !Number.isInteger(row.rank) || row.rank < 1
-                || !Number.isInteger(row.played) || row.played < 5
+                || !Number.isInteger(row.played) || row.played < 1
                 || !Number.isInteger(row.score) || row.score < 0 || row.score > 10000
                 || typeof row.is_self !== 'boolean') invalid();
         });
