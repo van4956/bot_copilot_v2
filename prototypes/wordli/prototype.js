@@ -6,6 +6,8 @@
     const WORD_LENGTH = 5;
     const ROW_COUNT = 6;
     const LEADERBOARD_NAME_LIMIT = 14;
+    const STREAK_PLURALS = new Intl.PluralRules('ru-RU');
+    const STREAK_UNITS = {one: 'игра', few: 'игры'};
     const KEYBOARD_ROWS = ['ЙЦУКЕНГШЩЗХЪ', 'ФЫВАПРОЛДЖЭ', 'ЯЧСМИТЬБЮ'];
     const STATES = new Set(['correct', 'present', 'absent']);
     const STATE_LABELS = {
@@ -928,7 +930,12 @@
             if (!state?.game.outcome) return;
             const won = state.game.outcome === 'win';
             doc.getElementById('result-title').textContent = won ? 'Слово отгадано!' : 'Попытки закончились';
-            doc.getElementById('result-text').textContent = `Слово: ${state.game.answer}`;
+            const streak = state.stats.win_streak;
+            doc.getElementById('result-streak-number').textContent = String(streak);
+            doc.getElementById('result-streak-unit').textContent = STREAK_UNITS[STREAK_PLURALS.select(streak)] ?? 'игр';
+            const answer = doc.getElementById('result-answer');
+            answer.textContent = won ? '' : state.game.answer;
+            answer.hidden = won;
             doc.getElementById('result-attempt-count').textContent = String(state.game.guesses.length);
             const fragment = doc.createDocumentFragment();
             for (const item of state.progression?.nodes || []) {

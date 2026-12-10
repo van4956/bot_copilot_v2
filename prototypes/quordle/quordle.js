@@ -19,6 +19,8 @@
   const statDecimal = new Intl.NumberFormat('ru-RU', {
     minimumFractionDigits: 1, maximumFractionDigits: 1,
   });
+  const streakPlural = new Intl.PluralRules('ru-RU');
+  const streakUnits = {one: 'игра', few: 'игры'};
   const keyElements = new Map();
   const actionKeys = new Map();
   // Те же линейные пиктограммы, что на клавиатуре «5БУКВ».
@@ -406,7 +408,9 @@
     const expired = game.status === 'expired';
     $('result-title').textContent = expired ? 'Игровой день завершён'
       : game.status === 'won' ? 'Все слова отгаданы!' : 'Попытки закончились';
-    $('result-text').textContent = 'Отгадано ' + game.solved + ' из 4 слов';
+    const streak = state.stats.win_streak;
+    $('result-streak-number').textContent = streak;
+    $('result-streak-unit').textContent = streakUnits[streakPlural.select(streak)] ?? 'игр';
     $('result-attempt-count').textContent = game.attempts;
     const cards = game.boards.map((b, i) => {
       const node = el(b.answer ? 'button' : 'div', b.solved ? 'result-card result-card--solved' : 'result-card');

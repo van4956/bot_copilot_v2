@@ -170,7 +170,8 @@
 
     <section id="summary-screen" class="screen screen--summary" aria-labelledby="result-title" hidden>
       <h1 id="result-title" class="summary-title"></h1>
-      <p id="result-text" class="summary-text"></p>
+      <p id="result-text" class="summary-text">Текущая серия <span id="result-streak-number" class="summary-streak-number"></span> <span id="result-streak-unit"></span></p>
+      <p id="result-answer" class="summary-text summary-answer" hidden></p>
       <div id="progress-chain" class="progress-chain" role="list" aria-label="Цепочка отгаданных слов"></div>
       <div id="result-attempts" class="attempts-card">
         <p>Количество попыток:</p>
@@ -197,7 +198,7 @@
     <h2 id="definition-title" class="definition-title"></h2>
     <p id="definition-status" class="definition-status" role="status" aria-live="polite"></p>
     <ol id="definition-meanings" class="definition-meanings" hidden></ol>
-    <a id="definition-source" class="definition-source" target="_blank" rel="noopener noreferrer" hidden>Викисловарь</a>
+    <a id="definition-source" class="definition-source" target="_blank" rel="noopener noreferrer" hidden>словарь</a>
   </aside>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="confetti" class="confetti" aria-hidden="true"></div>

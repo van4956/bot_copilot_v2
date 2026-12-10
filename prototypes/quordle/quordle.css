@@ -620,6 +620,7 @@ button:focus-visible {
 
 .summary-title { margin: 0 0 14px; font-size: 30px; font-weight: 500; line-height: 1.25; }
 .summary-text { min-height: 24px; margin: 0; color: #bcbcbc; font-size: var(--result-text-size); line-height: 1.4; }
+.summary-streak-number { color: var(--white); }
 
 .definition-popover {
   position: fixed;

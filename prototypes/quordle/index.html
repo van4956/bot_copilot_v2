@@ -8,8 +8,8 @@
   <meta name="referrer" content="no-referrer">
   <title>КВОРДЛИ</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="quordle.css?v=16">
-  <script src="quordle.js?v=13" defer></script>
+  <link rel="stylesheet" href="quordle.css?v=17">
+  <script src="quordle.js?v=14" defer></script>
 </head>
 <body data-screen="game">
   <div class="app-shell">
@@ -171,7 +171,7 @@
 
     <section id="summary-screen" class="screen screen--summary" aria-labelledby="result-title" hidden>
       <h1 id="result-title" class="summary-title"></h1>
-      <p id="result-text" class="summary-text"></p>
+      <p id="result-text" class="summary-text">Текущая серия <span id="result-streak-number" class="summary-streak-number"></span> <span id="result-streak-unit"></span></p>
       <div id="result-cards" class="result-cards" role="group" aria-label="Итоги четырёх полей"></div>
       <div id="result-attempts" class="attempts-card">
         <p>Количество попыток:</p>
@@ -199,7 +199,7 @@
     <h2 id="definition-title" class="definition-title"></h2>
     <p id="definition-status" class="definition-status" role="status" aria-live="polite"></p>
     <ol id="definition-meanings" class="definition-meanings" hidden></ol>
-    <a id="definition-source" class="definition-source" target="_blank" rel="noopener noreferrer" hidden>Викисловарь</a>
+    <a id="definition-source" class="definition-source" target="_blank" rel="noopener noreferrer" hidden>словарь</a>
   </aside>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="confetti" class="confetti" aria-hidden="true"></div>
