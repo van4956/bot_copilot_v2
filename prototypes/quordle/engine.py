@@ -19,7 +19,6 @@ from prototypes.wordli.engine import (
 
 BOARD_COUNT = 4
 MAX_ATTEMPTS = 9
-MIN_RATED_GAMES = 5
 # 439 идеальных партий по 45 очков; эталон не зависит от размера словаря.
 RATING_REFERENCE_POINTS = 19_755
 Profile = dict[str, Any]
@@ -64,9 +63,9 @@ def _points(status: str, solved: int, attempts: int) -> int | None:
     return 5 * solved if status == "lost" else None
 
 
-def _rating(points: int, played: int) -> int | None:
-    """Переводит сумму очков в рейтинг без потолка и округляет один раз."""
-    if played < MIN_RATED_GAMES:
+def _rating(points: int, wins: int) -> int | None:
+    """Переводит сумму очков в рейтинг после первой победы."""
+    if not wins:
         return None
     scaled = points * 10_000
     return (scaled + RATING_REFERENCE_POINTS // 2) // RATING_REFERENCE_POINTS
@@ -230,7 +229,7 @@ class QuordleEngine:
             result = _points(status, solved, attempts)
             if result is None:
                 continue
-            previous_score = _rating(points, played)
+            previous_score = _rating(points, wins)
             played += 1
             points += result
             if status == "won":
@@ -241,7 +240,7 @@ class QuordleEngine:
                 distribution[attempts - BOARD_COUNT] += 1
             else:
                 streak = 0
-        score = _rating(points, played)
+        score = _rating(points, wins)
         delta = (
             score - previous_score
             if score is not None and previous_score is not None

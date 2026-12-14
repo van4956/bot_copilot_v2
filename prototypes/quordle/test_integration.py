@@ -141,28 +141,28 @@ class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
     """Проверяет пересчёт сохранённого тестового рейтинга."""
 
     async def test_refresh_only_changed_rating(self) -> None:
-        """Пересчитывает прежнюю шкалу без записи истории и настроек."""
+        """Добавляет победителя и убирает рейтинг игрока без побед."""
         connection = MagicMock()
         connection.fetchval = AsyncMock(return_value=TEST_DATABASE)
         connection.executemany = AsyncMock()
         pool = MagicMock()
         pool.acquire.return_value.__aenter__.return_value = connection
         answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
-        profile = {
-            "history": [
-                {"day": "2026-11-01", "answers": answers, "guesses": answers}
-                for _ in range(5)
-            ],
-        }
+        win = {"day": "2026-11-01", "answers": answers, "guesses": answers}
+        loss = {**win, "guesses": ["ПАРУС"] + ["АРГОН"] * 8}
         connection.fetch = AsyncMock(return_value=[
-            {"user_id": 1, "game_data": profile, "rating": 10000, "played": 5},
-            {"user_id": 2, "game_data": {}, "rating": None, "played": 0},
+            {"user_id": 1, "game_data": {"history": [win]},
+             "rating": None, "played": 1},
+            {"user_id": 2, "game_data": {"history": [loss] * 5},
+             "rating": 13, "played": 5},
+            {"user_id": 3, "game_data": {"history": [win] * 5},
+             "rating": 114, "played": 5},
         ])
         storage = Storage(pool, QuordleEngine())
-        self.assertEqual(await storage.refresh_test_ratings(), 1)
+        self.assertEqual(await storage.refresh_test_ratings(), 2)
         connection.executemany.assert_awaited_once_with(
             "update quordle_players set rating = $2, played = $3 where user_id = $1",
-            [(1, 114, 5)],
+            [(1, 23, 1), (2, None, 5)],
         )
         self.assertIn("for update", connection.fetch.await_args.args[0])
 

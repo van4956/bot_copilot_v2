@@ -424,7 +424,7 @@
       });
       $('leaderboard-rows').replaceChildren(...rows);
       table.hidden = !rows.length;
-      status.textContent = rows.length ? '' : 'Пока нет участников с пятью завершёнными партиями.';
+      status.textContent = rows.length ? '' : 'Пока нет участников с победами.';
     } catch (err) { if (generation === ratingGeneration) status.textContent = err.message; }
   }
   function renderResult() {

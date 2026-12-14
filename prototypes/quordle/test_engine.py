@@ -206,20 +206,19 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertEqual(engine.public_state(second, self.day), other)
 
     def test_rating_distribution_and_delta(self) -> None:
-        """Проверяет шкалу побед, накопление очков и порог пяти партий."""
-        for number, points in enumerate((45, 40, 35, 30, 25, 20), start=1):
+        """Проверяет начисление с первой победы и дальнейший прирост."""
+        results = (
+            (45, 23, None), (40, 43, 20), (35, 61, 18),
+            (30, 76, 15), (25, 89, 13), (20, 99, 10),
+        )
+        for number, (points, score, delta) in enumerate(results, start=1):
             if number > 1:
                 self.next_day()
             view = self.solve(attempts=number + 3)
             self.assertEqual(view["game"]["result_score"], points)
-            if number < 5:
-                self.assertIsNone(view["stats"]["score"])
-            if number == 5:
-                self.assertEqual(view["stats"]["score"], 89)
-                self.assertIsNone(view["stats"]["score_delta"])
+            self.assertEqual(view["stats"]["score"], score)
+            self.assertEqual(view["stats"]["score_delta"], delta)
         stats = view["stats"]
-        self.assertEqual(stats["score"], 99)
-        self.assertEqual(stats["score_delta"], 10)
         self.assertEqual(stats["distribution"], [1] * 6)
         self.assertEqual((stats["win_streak"], stats["max_streak"]), (6, 6))
         self.assertEqual(stats["average"], 6.5)
@@ -253,7 +252,7 @@ class QuordleEngineTest(unittest.TestCase):
                 self.assertEqual(_rating(wins * 45, wins), expected)
 
     def test_rating_rounds_accumulated_points_only(self) -> None:
-        """Пять результатов по пять очков дают 13 рейтинга, а не 5 × 3."""
+        """Включает очки проигрышей только после первой победы."""
         for number in range(5):
             if number:
                 self.next_day()
@@ -261,7 +260,13 @@ class QuordleEngineTest(unittest.TestCase):
             for _ in range(8):
                 view = self.move("АРГОН")
             self.assertEqual(view["game"]["result_score"], 5)
-        self.assertEqual(view["stats"]["score"], 13)
+            self.assertIsNone(view["stats"]["score"])
+            self.assertIsNone(view["stats"]["score_delta"])
+        self.next_day()
+        view = self.solve(attempts=9)
+        self.assertEqual(view["stats"]["played"], 6)
+        self.assertEqual(view["stats"]["wins"], 1)
+        self.assertEqual(view["stats"]["score"], 23)  # 5 × 5 + 20 очков.
         self.assertIsNone(view["stats"]["score_delta"])
 
     def test_cycle_and_expiry_keep_word_progress(self) -> None:
