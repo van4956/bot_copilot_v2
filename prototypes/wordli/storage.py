@@ -48,6 +48,7 @@ from .engine import (
     LocalGameEngine,
     normalize_draft,
     normalize_word,
+    rank_participants,
 )
 
 wordli_metadata = MetaData()
@@ -720,31 +721,23 @@ class WordliStorage:
             except GameError:
                 # Повреждённый профиль не меняем и не включаем в публичную доску.
                 continue
-            if not stats["wins"] or stats["score"] is None:
+            if stats["score"] is None:
                 continue
             participants.append(
                 {
                     "user_id": profile["user_id"],
                     "name": _display_name(data.get("name", "Игрок")),
-                    "played": stats["played"],
+                    "played": stats["rating_played"],
                     "score": stats["score"],
                     "is_self": profile["user_id"] == user_id,
                 }
             )
-        participants.sort(
-            key=lambda item: (-item["score"], -item["played"], item["user_id"])
-        )
-        rank = 0
-        previous = None
+        rank_participants(participants)
         self_position = None
         for position, participant in enumerate(participants):
-            pair = (participant["score"], participant["played"])
-            if pair != previous:
-                rank += 1
-                previous = pair
-            participant["rank"] = rank
             if participant["is_self"]:
                 self_position = position
+                break
         separator = None
         selected = participants[:10]
         if len(participants) > 10 and self_position is not None and self_position >= 10:

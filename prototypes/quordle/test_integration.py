@@ -140,31 +140,88 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
 class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
     """Проверяет пересчёт сохранённого тестового рейтинга."""
 
+    @staticmethod
+    def win(day: str) -> dict:
+        """Собирает идеальную победу в указанный день."""
+        answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
+        return {"day": day, "answers": answers, "guesses": answers}
+
     async def test_refresh_only_changed_rating(self) -> None:
-        """Добавляет победителя и убирает рейтинг игрока без побед."""
+        """Убирает устаревший рейтинг, сохраняя число игр за всё время."""
         connection = MagicMock()
         connection.fetchval = AsyncMock(return_value=TEST_DATABASE)
         connection.executemany = AsyncMock()
         pool = MagicMock()
         pool.acquire.return_value.__aenter__.return_value = connection
-        answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
-        win = {"day": "2026-11-01", "answers": answers, "guesses": answers}
-        loss = {**win, "guesses": ["ПАРУС"] + ["АРГОН"] * 8}
+        now = datetime(2026, 11, 10, 12, tzinfo=timezone.utc)
+        wins = [self.win(f"2026-11-0{day}") for day in range(1, 6)]
+        loss = {**wins[0], "guesses": ["ПАРУС"] + ["АРГОН"] * 8}
         connection.fetch = AsyncMock(return_value=[
-            {"user_id": 1, "game_data": {"history": [win]},
-             "rating": None, "played": 1},
-            {"user_id": 2, "game_data": {"history": [loss] * 5},
-             "rating": 13, "played": 5},
-            {"user_id": 3, "game_data": {"history": [win] * 5},
-             "rating": 114, "played": 5},
+            {"user_id": 1, "game_data": {"history": wins[:1]},
+             "rating": None, "played": 1, "timezone_name": "UTC"},
+            {"user_id": 2, "game_data": {"history": [loss]},
+             "rating": 13, "played": 1, "timezone_name": "UTC"},
+            {"user_id": 3, "game_data": {"history": wins},
+             "rating": 250, "played": 5, "timezone_name": "UTC"},
+            {"user_id": 4, "game_data": {"history": [self.win("2026-09-01")]},
+             "rating": 50, "played": 1, "timezone_name": "UTC"},
         ])
-        storage = Storage(pool, QuordleEngine())
-        self.assertEqual(await storage.refresh_test_ratings(), 2)
+        storage = Storage(pool, QuordleEngine(), clock=lambda: now)
+        self.assertEqual(await storage.refresh_test_ratings(), 3)
         connection.executemany.assert_awaited_once_with(
             "update quordle_players set rating = $2, played = $3 where user_id = $1",
-            [(1, 23, 1), (2, None, 5)],
+            [(1, 50, 1), (2, None, 1), (4, None, 1)],
         )
         self.assertIn("for update", connection.fetch.await_args.args[0])
+
+    async def test_rating_ages_without_new_moves_at_local_six(self) -> None:
+        """Рейтинг меняется в 06:00 каждого игрока без записи профиля."""
+        now = datetime(2026, 12, 11, 2, 59, tzinfo=timezone.utc)
+        zone = "Europe/Moscow"
+        old = self.win("2026-11-01")
+        recent = self.win("2026-12-09")
+        loss = {**recent, "guesses": ["ПАРУС"] + ["АРГОН"] * 8}
+        pool = MagicMock()
+        pool.fetch = AsyncMock(return_value=[
+            {"user_id": 1, "display_name": "Анна", "timezone_name": zone,
+             "game_data": {"history": [old, recent]}},
+            {"user_id": 2, "display_name": "Иван", "timezone_name": zone,
+             "game_data": {"history": [old, loss]}},
+            {"user_id": 3, "display_name": "Олег", "timezone_name": "UTC",
+             "game_data": {"history": [old]}},
+        ])
+        storage = Storage(pool, QuordleEngine(), clock=lambda: now)
+        before = await storage.rating(1)
+        self.assertEqual([row["score"] for row in before], [100, 55, 50])
+        self.assertEqual([row["rank"] for row in before], [1, 2, 3])
+
+        now += timedelta(minutes=1)
+        after = await storage.rating(1)
+        self.assertEqual([row["name"] for row in after], ["Анна", "Олег"])
+        self.assertEqual([row["score"] for row in after], [50, 50])
+        self.assertEqual([row["played"] for row in after], [1, 1])
+        self.assertEqual([row["rank"] for row in after], [1, 1])
+        self.assertEqual([row["is_self"] for row in after], [True, False])
+        pool.execute.assert_not_called()
+        pool.acquire.assert_not_called()
+
+    async def test_rating_includes_self_outside_top_ten(self) -> None:
+        """Десятка лидеров с одинаковым местом не скрывает строку игрока."""
+        now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+        wins = [self.win("2026-12-09"), self.win("2026-12-10")]
+        pool = MagicMock()
+        pool.fetch = AsyncMock(return_value=[
+            {"user_id": uid, "display_name": str(uid), "timezone_name": "UTC",
+             "game_data": {"history": wins if uid != 12 else wins[:1]}}
+            for uid in range(12, 0, -1)
+        ])
+        storage = Storage(pool, QuordleEngine(), clock=lambda: now)
+        rows = await storage.rating(12)
+        self.assertEqual([row["name"] for row in rows], [
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "12",
+        ])
+        self.assertEqual([row["rank"] for row in rows], [1] * 10 + [2])
+        self.assertTrue(rows[-1]["is_self"])
 
     async def test_refresh_rejects_other_database(self) -> None:
         """Не читает и не меняет профили за пределами тестовой базы."""

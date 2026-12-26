@@ -23,7 +23,7 @@ from prototypes.wordli.telegram_auth import MAX_TELEGRAM_USER_ID
 from .engine import BOARD_COUNT, MAX_ATTEMPTS, QuordleEngine
 from .reminder_locale import production_locale_reader
 from .server import create_app, initialise_connection, notify_players
-from .storage import Storage
+from .storage import Storage, _game_period
 from .telegram_client import TelegramClient
 
 DATABASE = "copilot_quordle"
@@ -220,7 +220,7 @@ def _validated_profile(row: asyncpg.Record) -> dict:
 
 
 async def _rating_pass(
-    connection: asyncpg.Connection, engine: QuordleEngine, day: date,
+    connection: asyncpg.Connection, engine: QuordleEngine, now: datetime,
     *, apply: bool,
 ) -> tuple[int, int]:
     """Сверяет все профили порциями и при необходимости обновляет только кеш."""
@@ -229,7 +229,13 @@ async def _rating_pass(
     while True:
         rows = await connection.fetch(
             """
-            select user_id, game_data, rating, played
+            -- для каждого профиля используем местный игровой день
+            select
+                user_id,
+                game_data,
+                timezone_name,
+                rating,
+                played
             from public.quordle_players
             where $1::bigint is null or user_id > $1
             order by user_id limit $2
@@ -242,7 +248,9 @@ async def _rating_pass(
         cursor = rows[-1]["user_id"]
         changes = []
         for row in rows:
-            stats = engine.stats(_validated_profile(row), day)
+            profile = _validated_profile(row)
+            day, _ = _game_period(now, row["timezone_name"], profile)
+            stats = engine.stats(profile, day)
             if (row["rating"], row["played"]) != (stats["score"], stats["played"]):
                 changes.append((row["user_id"], stats["score"], stats["played"]))
         mismatches += len(changes)
@@ -266,7 +274,7 @@ async def reconcile_ratings(
 ) -> dict[str, int]:
     """Атомарно сверяет рейтинг выделенной рабочей БД без обращения к Telegram."""
     await check_database(pool)
-    day = datetime.now(timezone.utc).date()
+    now = datetime.now(timezone.utc)
     async with pool.acquire() as conn, conn.transaction(
         isolation="repeatable_read", readonly=not apply
     ):
@@ -276,9 +284,9 @@ async def reconcile_ratings(
             await conn.execute(
                 "lock table public.quordle_players in share row exclusive mode"
             )
-        count, different = await _rating_pass(conn, engine, day, apply=apply)
+        count, different = await _rating_pass(conn, engine, now, apply=apply)
         if apply and different:
-            verified = await _rating_pass(conn, engine, day, apply=False)
+            verified = await _rating_pass(conn, engine, now, apply=False)
             if verified != (count, 0):
                 raise RuntimeError("Итоговая сверка рейтинга не прошла.")
     return {

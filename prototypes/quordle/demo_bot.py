@@ -76,7 +76,7 @@ def _dispatcher(
     @dp.message(F.text == "Игры 🕹")
     async def games(message: Message) -> None:
         """Отправляет кнопки игр в одном ряду."""
-        await message.answer("В какую игру сыграем?", reply_markup=menu)
+        await message.answer("В какую игру сыграем сегодня?", reply_markup=menu)
 
     @dp.callback_query(F.data == "demo_wordli_off")
     async def wordli_off(callback: CallbackQuery) -> None:

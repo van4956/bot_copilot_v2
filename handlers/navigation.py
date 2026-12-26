@@ -126,7 +126,7 @@ async def open_words(
             "🕹", parse_mode=None,
             reply_markup=ReplyKeyboardRemove(remove_keyboard=True),
         )
-        invitation = _("В какую игру сыграем?")
+        invitation = _("В какую игру сыграем сегодня?")
         # Фильтр Command передаёт command для /quordle, кнопка меню — нет.
         if command is None:
             invitation = with_game_language_notice(

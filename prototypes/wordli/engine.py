@@ -7,14 +7,16 @@ import json
 import re
 import secrets
 import unicodedata
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
-from math import floor, gcd, sqrt
+from math import gcd
 from pathlib import Path
 from typing import Any
 
 WORD_LENGTH = 5
 MAX_ATTEMPTS = 6
-MIN_GAMES_FOR_ZERO_SCORE = 5
+RATING_DAYS = 40
+RATING_GAMES = 30
 MAX_HISTORY_RECORDS = 5000
 # Совместимость с проверками и сохранениями первого локального этапа.
 MAX_HISTORY_DAYS = MAX_HISTORY_RECORDS
@@ -27,7 +29,8 @@ DRAFT_PATTERN = re.compile(r"[А-Я ]{0,5}\Z")
 DAY_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 STATE_PRIORITY = {"absent": 1, "present": 2, "correct": 3}
 LEGACY_DICTIONARY_ID = "ru5-opencorpora-wordfreq-v1-165050f1e2b8"
-SCORE_VERSION = "progress-quality-v2"
+SCORE_VERSION = "rolling-30-40-v1"
+RatingResult = tuple[date, bool, int]
 
 
 class GameError(ValueError):
@@ -63,35 +66,75 @@ def normalize_draft(value: str) -> str:
 
 
 def evaluate_guess(answer: str, guess: str) -> list[str]:
-    """Проверяет позицию и наличие каждой буквы без ограничения повторов."""
+    """Учитывает точные совпадения, затем оставшиеся буквы слева направо."""
     answer = normalize_word(answer)
     guess = normalize_word(guess)
-    states = []
-    for expected, entered in zip(answer, guess):
+    states = ["absent"] * WORD_LENGTH
+    remaining: Counter[str] = Counter()
+    for index, (expected, entered) in enumerate(zip(answer, guess)):
         if expected == entered:
-            states.append("correct")
-        elif entered in answer:
-            states.append("present")
+            states[index] = "correct"
         else:
-            states.append("absent")
+            remaining[expected] += 1
+
+    for index, letter in enumerate(guess):
+        if states[index] != "correct" and remaining[letter]:
+            states[index] = "present"
+            remaining[letter] -= 1
     return states
 
 
-def calculate_score(
-    played: int,
-    wins: int,
-    average: float | None,
-    max_streak: int,
-    pool_size: int,
-) -> int | None:
-    """Считает очки с первой победы, сохраняя ноль за пять поражений."""
-    if not played or not wins or average is None:
-        return 0 if played >= MIN_GAMES_FOR_ZERO_SCORE else None
-    progress = sqrt(min(played, pool_size) / pool_size)
-    quality = (7 - average) / 6
-    series = sqrt(min(max_streak, pool_size) / pool_size)
-    value = floor(1000 * progress * (wins / played) * (4 + 4 * quality + 2 * series))
-    return max(0, min(value, 10000))
+def _window_score(results: list[RatingResult], today: date) -> tuple[int | None, int]:
+    """Суммирует очки и один бонус за лучшую серию в зачётном окне."""
+    played = points = streak = best = 0
+    for day, won, earned in results[-RATING_GAMES:]:
+        if (today - day).days >= RATING_DAYS:
+            continue
+        played += 1
+        points += earned
+        streak = streak + 1 if won else 0
+        best = max(best, streak)
+    score = points + min(5 * best, 50) if best else None
+    return score, played
+
+
+def rating_summary(results: list[RatingResult], today: date) -> dict[str, int | None]:
+    """Считает рейтинг обеих игр по завершённым партиям в хронологическом порядке."""
+    end = len(results)
+    while end and results[end - 1][0] > today:
+        end -= 1
+    # Для сравнения до и после последнего хода нужна ещё одна партия.
+    recent = results[max(0, end - RATING_GAMES - 1) : end]
+    score, played = _window_score(recent, today)
+    delta = None
+    if score is not None:
+        # Старение истории за дни отсутствия не приписываем последней игре.
+        last_day = recent[-1][0]
+        before, _ = _window_score(recent[:-1], last_day)
+        if before is not None:
+            after, _ = _window_score(recent, last_day)
+            if after is not None:
+                delta = after - before
+    return {
+        "score": score,
+        "score_delta": delta or None,
+        "rating_played": played,
+    }
+
+
+def rank_participants(participants: list[dict[str, Any]]) -> None:
+    """Сортирует доску и даёт равным результатам одно место без пропусков."""
+    participants.sort(
+        key=lambda item: (-item["score"], -item["played"], item["user_id"])
+    )
+    rank = 0
+    previous = None
+    for participant in participants:
+        pair = (participant["score"], participant["played"])
+        if pair != previous:
+            rank += 1
+            previous = pair
+        participant["rank"] = rank
 
 
 def _invalid_history() -> GameError:
@@ -522,23 +565,19 @@ class LocalGameEngine:
         maximum = 0
         strict = 0
         previous_day = None
-        previous_score = None
-        for index, game in enumerate(completed):
-            if index == played - 1:
-                previous_score = calculate_score(
-                    index,
-                    wins,
-                    attempts / wins if wins else None,
-                    maximum,
-                    len(self._answers),
-                )
+        results = []
+        for game in completed:
             day = _read_day(game["day"])
             if previous_day is not None and (day - previous_day).days > 1:
                 strict = 0
-            if game["outcome"] == "win":
-                distribution[len(game["guesses"]) - 1] += 1
+            won = game["outcome"] == "win"
+            used = len(game["guesses"])
+            points = 20 + 5 * (MAX_ATTEMPTS - used) if won else 0
+            results.append((day, won, points))
+            if won:
+                distribution[used - 1] += 1
                 wins += 1
-                attempts += len(game["guesses"])
+                attempts += used
                 streak += 1
                 maximum = max(maximum, streak)
                 strict += 1
@@ -549,14 +588,6 @@ class LocalGameEngine:
         if previous_day is not None and (today - previous_day).days > 1:
             strict = 0
         average = attempts / wins if wins else None
-        score = calculate_score(played, wins, average, maximum, len(self._answers))
-        score_delta = (
-            score - previous_score
-            if score is not None and previous_score is not None
-            else None
-        )
-        if score_delta == 0:
-            score_delta = None
         return {
             "played": played,
             "wins": wins,
@@ -566,8 +597,7 @@ class LocalGameEngine:
             "average": average,
             "win_rate": wins / played * 100 if played else 0.0,
             "distribution": distribution,
-            "score": score,
-            "score_delta": score_delta,
+            **rating_summary(results, today),
             "score_version": SCORE_VERSION,
         }
 

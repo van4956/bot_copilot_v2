@@ -7,6 +7,7 @@
     const WORD_LENGTH = 5;
     const ROW_COUNT = 6;
     const LEADERBOARD_NAME_LIMIT = 14;
+    const MAX_SCORE = 1400;
     const STREAK_PLURALS = new Intl.PluralRules('ru-RU');
     const STREAK_UNITS = {one: 'игра', few: 'игры'};
     const KEYBOARD_ROWS = ['ЙЦУКЕНГШЩЗХЪ', 'ФЫВАПРОЛДЖЭ', 'ЯЧСМИТЬБЮ'];
@@ -104,7 +105,7 @@
             if (!row || typeof row.name !== 'string' || row.name.length > 256
                 || !Number.isInteger(row.rank) || row.rank < 1
                 || !Number.isInteger(row.played) || row.played < 1
-                || !Number.isInteger(row.score) || row.score < 0 || row.score > 10000
+                || !Number.isInteger(row.score) || row.score < 0 || row.score > MAX_SCORE
                 || typeof row.is_self !== 'boolean') invalid();
         });
         return value;
@@ -221,9 +222,9 @@
             .every(key => Number.isFinite(stats[key]) && stats[key] >= 0)
             || !(stats.average === null || (Number.isFinite(stats.average) && stats.average >= 0))
             || !(stats.score === undefined || stats.score === null
-                || (Number.isInteger(stats.score) && stats.score >= 0 && stats.score <= 10000))
+                || (Number.isInteger(stats.score) && stats.score >= 0 && stats.score <= MAX_SCORE))
             || !(stats.score_delta === undefined || stats.score_delta === null
-                || (Number.isInteger(stats.score_delta) && Math.abs(stats.score_delta) <= 10000
+                || (Number.isInteger(stats.score_delta) && Math.abs(stats.score_delta) <= MAX_SCORE
                     && Number.isInteger(stats.score)))
             || !Array.isArray(stats.distribution) || stats.distribution.length !== ROW_COUNT
             || stats.distribution.some(count => !Number.isInteger(count) || count < 0)) invalid();
@@ -627,8 +628,8 @@
     /** Скрывает нулевой прирост, первое начисление и старые ответы без дельты. */
     function formatScoreDelta(stats) {
         const delta = stats.score_delta;
-        if (!(stats.played > 5) || !Number.isInteger(stats.score)
-            || !Number.isInteger(delta) || Math.abs(delta) > 10000 || delta === 0) return '';
+        if (stats.played < 2 || !Number.isInteger(stats.score)
+            || !Number.isInteger(delta) || Math.abs(delta) > MAX_SCORE || delta === 0) return '';
         return delta > 0 ? `+${delta}` : `−${Math.abs(delta)}`;
     }
 
@@ -784,7 +785,9 @@
                     tile.className = `tile tile--${tileState}`;
                     tile.dataset.state = tileState;
                     tile.setAttribute('role', 'gridcell');
-                    tile.setAttribute('aria-label', `Ряд ${rowIndex + 1}, клетка ${column + 1}: ${letter || 'пусто'}${letter ? `, ${STATE_LABELS[finalState]}` : ''}`);
+                    const extra = finalState === 'absent' && ['correct', 'present'].includes(game.keyboard[letter]);
+                    const label = extra ? 'лишний повтор' : STATE_LABELS[finalState];
+                    tile.setAttribute('aria-label', `Ряд ${rowIndex + 1}, клетка ${column + 1}: ${letter || 'пусто'}${letter ? `, ${label}` : ''}`);
                     tile.textContent = letter || '';
                     if (isDraft) {
                         tile.classList.add('tile--editable');

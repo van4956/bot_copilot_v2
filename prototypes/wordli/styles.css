@@ -487,21 +487,35 @@ button:focus-visible {
 
 .rules-content.formula-content {
   display: grid;
-  gap: 24px;
+  gap: 21px;
   padding: 24px 20px;
   font-size: 16px;
   line-height: 1.45;
 }
+.formula-section { display: grid; gap: 13px; min-width: 0; }
+.formula-section + .formula-section { padding-top: 20px; border-top: 1px solid var(--line); }
 .rules-content.formula-content h2 { margin: 0; font-size: 22px; font-weight: 400; line-height: 1.3; }
-.formula-content h3 { margin: 0; font-size: 16px; font-weight: 400; line-height: 1.45; }
-.formula-content ul { margin: 11px 0 0; padding-left: 17px; }
-.formula-content li { padding-left: 1px; }
-.formula-content li + li { margin-top: 6px; }
-.formula-content b { font-weight: 500; }
-.formula-quality { display: inline-block; width: auto; height: 2.2em; vertical-align: middle; }
-.formula-content .formula-note { margin: 0; color: #b7b7b7; font-size: 13px; line-height: 1.45; }
-.score-formula { margin-top: 15px; min-width: 0; padding: 16px 8px; border-radius: 12px; background: #ffffff09; text-align: center; }
-.score-formula img { display: block; width: 100%; height: auto; max-width: 520px; margin: 0 auto; }
+.formula-content .formula-section p { margin: 0; color: var(--text); font-size: 15px; text-wrap: pretty; }
+.formula-awards { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.formula-awards li { display: grid; grid-template-columns: 45px auto; align-items: baseline; gap: 4px; }
+.formula-awards li span { font-size: 15px; }
+.formula-awards strong, .formula-bonus { color: var(--yellow); font-size: 20.8px; font-variant-numeric: tabular-nums; }
+.formula-bonus { display: inline-block; min-width: 45px; }
+.formula-examples, .formula-equation { display: grid; margin: 0; border-radius: 12px; background: #ffffff09; }
+.formula-examples { gap: 8px; padding: 12px 13px; font-size: 14px; }
+.formula-examples > div { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 8px; }
+.formula-examples dd { margin: 0; font-weight: 700; }
+.formula-equation {
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 6px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.formula-maximum { font-size: 19px; font-weight: 600; }
+.formula-content .formula-section .formula-note { color: var(--muted); font-size: 13px; line-height: 1.43; }
 
 .leaderboard-content { padding: 20px 15px; border-radius: 24px; background: var(--surface); }
 .leaderboard-status { margin: 0 0 15px; color: var(--muted); font-size: 14px; line-height: 1.5; }
@@ -865,8 +879,9 @@ button:focus-visible {
   .progress-word { font-size: 11px; }
   .summary-title { font-size: 27px; }
   .rules-content.formula-content { padding: 23px 10px; font-size: 15px; }
-  .formula-content h3 { font-size: 15px; }
-  .formula-content .formula-note { font-size: 12px; }
+  .rules-content.formula-content h2 { font-size: 20px; }
+  .formula-sum { font-size: 14px; }
+  .formula-maximum { font-size: 17px; }
   .leaderboard-content { padding-right: 9px; padding-left: 9px; }
   .leaderboard-table { font-size: 13px; }
   .leaderboard-table td, .leaderboard-table th { padding-right: 5px; padding-left: 5px; }

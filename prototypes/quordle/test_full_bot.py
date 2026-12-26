@@ -83,7 +83,7 @@ class GamesMenuTest(unittest.IsolatedAsyncioTestCase):
         )
         back = InlineKeyboardButton(text="Назад", callback_data="wordli_back_to_main")
         source = SendMessage(
-            chat_id=10, text="В какую игру сыграем?",
+            chat_id=10, text="В какую игру сыграем сегодня?",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[wordli_button], [back]]),
         )
         applied = self.menu.adapt(source)

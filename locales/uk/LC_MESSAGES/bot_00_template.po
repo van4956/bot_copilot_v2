@@ -74,9 +74,9 @@ msgstr "{full_name}, ласкаво просимо знову!"
 msgid "Бот активирован!"
 msgstr "Бота активовано!"
 
-#: handlers/navigation.py:119
-msgid "В какую игру сыграем?"
-msgstr "У яку гру зіграємо?"
+#: handlers/navigation.py:129
+msgid "В какую игру сыграем сегодня?"
+msgstr "У яку гру зіграємо сьогодні?"
 
 #: handlers/cookbook.py:111 handlers/cookbook.py:151 handlers/cookbook.py:154
 msgid "В книге пока нет рецептов."

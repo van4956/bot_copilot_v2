@@ -15,12 +15,11 @@ from prototypes.wordli.engine import (
     evaluate_guess,
     normalize_draft,
     normalize_word,
+    rating_summary,
 )
 
 BOARD_COUNT = 4
 MAX_ATTEMPTS = 9
-# 439 идеальных партий по 45 очков; эталон не зависит от размера словаря.
-RATING_REFERENCE_POINTS = 19_755
 Profile = dict[str, Any]
 Record = dict[str, Any]
 
@@ -61,14 +60,6 @@ def _points(status: str, solved: int, attempts: int) -> int | None:
     if status == "won":
         return 5 * (solved + MAX_ATTEMPTS - attempts)
     return 5 * solved if status == "lost" else None
-
-
-def _rating(points: int, wins: int) -> int | None:
-    """Переводит сумму очков в рейтинг после первой победы."""
-    if not wins:
-        return None
-    scaled = points * 10_000
-    return (scaled + RATING_REFERENCE_POINTS // 2) // RATING_REFERENCE_POINTS
 
 
 class QuordleEngine:
@@ -215,9 +206,9 @@ class QuordleEngine:
     def stats(self, profile: Profile, today: date | None = None) -> dict:
         """Считает статистику всех циклов, не оценивая просроченные партии."""
         day = _today(today)
-        played = wins = streak = maximum = points = winning_attempts = 0
+        played = wins = streak = maximum = winning_attempts = 0
         solved_words = expired_solved_words = 0
-        previous_score = None
+        results = []
         distribution = [0] * (MAX_ATTEMPTS - BOARD_COUNT + 1)
         for record in profile.get("history", []):
             solved = len(_found(record))
@@ -229,9 +220,8 @@ class QuordleEngine:
             result = _points(status, solved, attempts)
             if result is None:
                 continue
-            previous_score = _rating(points, wins)
+            results.append((date.fromisoformat(record["day"]), status == "won", result))
             played += 1
-            points += result
             if status == "won":
                 wins += 1
                 streak += 1
@@ -240,20 +230,14 @@ class QuordleEngine:
                 distribution[attempts - BOARD_COUNT] += 1
             else:
                 streak = 0
-        score = _rating(points, wins)
-        delta = (
-            score - previous_score
-            if score is not None and previous_score is not None
-            else None
-        )
         return {
             "played": played, "wins": wins, "solved_words": solved_words,
             "expired_solved_words": expired_solved_words,
             "win_rate": wins * 100 / played if played else 0.0,
             "win_streak": streak, "max_streak": maximum,
             "average": winning_attempts / wins if wins else None,
-            "distribution": distribution, "score": score,
-            "score_delta": delta or None,
+            "distribution": distribution,
+            **rating_summary(results, day),
         }
 
     def public_state(self, profile: Profile, today: date | None = None) -> dict:

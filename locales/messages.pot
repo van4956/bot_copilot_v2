@@ -60,8 +60,8 @@ msgstr ""
 msgid "Бот активирован!"
 msgstr ""
 
-#: handlers/navigation.py:119
-msgid "В какую игру сыграем?"
+#: handlers/navigation.py:129
+msgid "В какую игру сыграем сегодня?"
 msgstr ""
 
 #: handlers/cookbook.py:111 handlers/cookbook.py:151 handlers/cookbook.py:154

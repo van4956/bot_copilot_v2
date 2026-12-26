@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import asyncpg
 
+from prototypes.wordli.engine import rank_participants
+
 from .engine import GameError, QuordleEngine
 
 TEST_DATABASE = "copilot_quordle_test"
@@ -160,7 +162,12 @@ class Storage:
             rows = await connection.fetch(
                 """
                 -- блокируем профили, чтобы не затереть результат нового хода
-                select user_id, game_data, rating, played
+                select
+                    user_id,
+                    game_data,
+                    timezone_name,
+                    rating,
+                    played
                 from quordle_players
                 where played > 0 or rating is not null
                 order by user_id
@@ -168,8 +175,11 @@ class Storage:
                 """
             )
             updates = []
+            now = self._clock()
             for row in rows:
-                stats = self.engine.stats(row["game_data"])
+                profile = row["game_data"]
+                today, _ = _game_period(now, row["timezone_name"], profile)
+                stats = self.engine.stats(profile, today)
                 if (row["rating"], row["played"]) != (stats["score"], stats["played"]):
                     updates.append((row["user_id"], stats["score"], stats["played"]))
             if updates:
@@ -331,35 +341,42 @@ class Storage:
         return self.settings_state(row)
 
     async def rating(self, user_id: int) -> list[dict[str, Any]]:
-        """Возвращает топ-10 и позицию игрока вне топа."""
+        """Возвращает топ-10 и место игрока по актуальным игровым дням."""
         rows = await self.pool.fetch(
             """
-            -- одинаковые рейтинг и число партий дают одно место
-            with ranked as (
-                select
-                    user_id,
-                    display_name,
-                    played,
-                    rating,
-                    dense_rank() over (order by rating desc, played desc) as rank
-                from quordle_players
-                where rating is not null and user_id > 0
-            ),
-
-            top_players as (
-                select user_id
-                from ranked
-                order by rating desc, played desc, user_id
-                limit 10
-            )
-            select rank, display_name as name, played, rating as score, user_id = $1 as is_self
-            from ranked
-            where user_id = $1 or user_id in (select user_id from top_players)
-            order by rating desc, played desc, user_id
-            """,
-            user_id,
+            -- кеш может устареть без нового хода, колода для расчёта не нужна
+            select user_id, display_name, timezone_name, game_data - 'deck' as game_data
+            from quordle_players
+            where user_id > 0 and jsonb_typeof(game_data) = 'object'
+            """
         )
-        return list(map(dict, rows))
+        now = self._clock()
+        participants = []
+        for row in rows:
+            profile = row["game_data"]
+            if not isinstance(profile, dict):
+                continue
+            try:
+                today, _ = _game_period(now, row["timezone_name"], profile)
+                stats = self.engine.stats(profile, today)
+            except (KeyError, IndexError, TypeError, ValueError):
+                # Повреждённая история не должна закрывать доску остальным.
+                continue
+            if stats["score"] is None:
+                continue
+            participants.append({
+                "user_id": row["user_id"],
+                "name": row["display_name"],
+                "played": stats["rating_played"],
+                "score": stats["score"],
+                "is_self": row["user_id"] == user_id,
+            })
+        rank_participants(participants)
+        return [
+            {key: value for key, value in row.items() if key != "user_id"}
+            for index, row in enumerate(participants)
+            if index < 10 or row["is_self"]
+        ]
 
     async def reminder_candidates(
         self, now: datetime, allowed: set[int] | None

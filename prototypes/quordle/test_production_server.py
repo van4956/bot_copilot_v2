@@ -6,6 +6,7 @@ import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -227,12 +228,20 @@ class RatingCommandTest(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         """Подменяет таблицу с транзакционным откатом и порционным обходом."""
+        clock = patch.object(prod, "datetime")
+        clock.start().now.return_value = datetime(
+            2026, 2, 10, 12, tzinfo=timezone.utc,
+        )
+        self.addCleanup(clock.stop)
         answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
-        win = {"day": "2026-01-01", "answers": answers, "guesses": answers}
+        history = [
+            {"day": f"2026-01-0{day}", "answers": answers, "guesses": answers}
+            for day in range(1, 7)
+        ]
         self.rows = {
             i: {
-                "user_id": i, "game_data": {"history": [win] * 5},
-                "rating": 10000, "played": 5, "revision": 7,
+                "user_id": i, "game_data": {"history": history},
+                "rating": 10000, "played": 6, "revision": 7,
                 "reminders_enabled": True, "timezone_name": "Europe/Moscow",
             } for i in (1, 2, 3)
         }
@@ -301,7 +310,7 @@ class RatingCommandTest(unittest.IsolatedAsyncioTestCase):
             applied = await prod.reconcile_ratings(self.pool, self.engine, apply=True)
             self.assertEqual(applied, dict(profiles=3, mismatches=2, updated=2, remaining=0))
             for uid in (2, 3):
-                initial[uid].update(rating=114, played=5)
+                initial[uid].update(rating=250, played=6)
             self.assertEqual(self.rows, initial)
             again = await prod.reconcile_ratings(self.pool, self.engine, apply=True)
             self.assertEqual(again, dict(profiles=3, mismatches=0, updated=0, remaining=0))

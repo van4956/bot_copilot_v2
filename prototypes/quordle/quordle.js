@@ -151,7 +151,9 @@
             if (ghost) tile.dataset.hint = 'true';
             if (letter && letter === known[col]) tile.dataset.exact = 'true';
           }
-          tile.setAttribute('aria-label', (col + 1) + ': ' + (shown || 'пусто') + (entry ? ', ' + colors[entry.states[col]] : ghost ? ', подсказка' : ''));
+          const extra = entry?.states[col] === 'absent' && ['correct', 'present'].includes(board.keyboard?.[shown]);
+          const label = extra ? 'лишний повтор' : entry ? colors[entry.states[col]] : ghost ? 'подсказка' : '';
+          tile.setAttribute('aria-label', (col + 1) + ': ' + (shown || 'пусто') + (label ? ', ' + label : ''));
           line.append(tile);
         }
         grid.append(line);

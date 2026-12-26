@@ -106,25 +106,31 @@
         <span class="heading-spacer" aria-hidden="true"></span>
       </div>
       <article class="rules-content formula-content">
-        <h2>Формула расчета очков</h2>
-        <section><h3>Обозначения:</h3><ul>
-          <li><b>N</b> — всего игр.</li>
-          <li><b>P</b> — доля побед.</li>
-          <li><b>A</b> — среднее количество попыток.</li>
-          <li><b>M</b> — максимальная серия побед.</li>
-          <li><b>K</b> — общий размер словаря.</li>
-          <li><img class="formula-quality" src="assets/quality-formula.png" alt="Q = (7 − A) / 6" width="509" height="264"> — эффективность попыток.</li>
-        </ul></section>
-        <section><h3>Формула:</h3><div class="score-formula">
-          <img src="assets/score-formula.png" width="2075" height="328" alt="10000 · √(N/K) · P · (0,4 + 0,4Q + 0,2√(M/K))">
-        </div></section>
-        <section class="formula-sense"><h3>Смысл:</h3><ul>
-          <li>количество игр увеличивает очки.</li>
-          <li>доля побед влияет напрямую.</li>
-          <li>меньше попыток — выше результат.</li>
-          <li>максимальная серия даёт дополнительный, но не решающий вклад.</li>
-        </ul></section>
-        <p class="formula-note">В рейтинг попадают после первого отгаданного слова. Незавершённые и просроченные партии в расчёт не входят. Поражения могут снижать очки.</p>
+        <section class="formula-section">
+          <h2>Очки за партию</h2>
+          <ul class="formula-awards">
+            <li><strong>+20</strong><span>за отгаданное слово</span></li>
+            <li><strong>+5</strong><span>за каждую сэкономленную попытку</span></li>
+          </ul>
+          <dl class="formula-examples" aria-label="Примеры начисления очков">
+            <div><dt>Победа с 3-й попытки</dt><dd>35 очков</dd></div>
+            <div><dt>Поражение</dt><dd>0 очков</dd></div>
+          </dl>
+        </section>
+        <section class="formula-section">
+          <h2>Рейтинг за последние 40 дней</h2>
+          <p>Берём до 30 последних завершённых партий. Чтобы попасть в рейтинг, нужно выиграть хотя&nbsp;бы одну из них.</p>
+        </section>
+        <section class="formula-section">
+          <h2>Бонус за серию</h2>
+          <p><strong class="formula-bonus">+5</strong> за каждую победу подряд, до 50&nbsp;очков</p>
+          <p>Учитываем только самую длинную серию побед в этих партиях. Поражение прерывает серию, а&nbsp;пропуск дня — нет.</p>
+          <div class="formula-equation">
+            <span class="formula-sum">Рейтинг = сумма очков + бонус за серию</span>
+            <span class="formula-maximum">Максимум — 1&nbsp;400 очков</span>
+          </div>
+          <p class="formula-note">Даже после победы рейтинг может снизиться, если из&nbsp;зачёта выбыла более удачная партия.</p>
+        </section>
       </article>
     </section>
 
@@ -138,7 +144,7 @@
       </div>
       <div class="leaderboard-content">
         <p id="leaderboard-status" class="leaderboard-status" role="status">Загрузка…</p>
-        <table id="leaderboard-table" class="leaderboard-table" aria-label="Топ участников за всё время" hidden>
+        <table id="leaderboard-table" class="leaderboard-table" aria-label="Топ участников за последние 40 дней" hidden>
           <thead><tr><th scope="col">Имя</th><th scope="col">Игр</th><th scope="col">Очки</th></tr></thead>
           <tbody id="leaderboard-rows"></tbody>
         </table>
@@ -171,7 +177,9 @@
         </div>
         <p>Когда вы угадаете слово, все буквы окрасятся в жёлтый.</p>
         <hr>
-        <p>В загаданном слове могут встретиться повторяющиеся буквы, например буква «Т» в слове «Театр». Буквы «Ё» в игре нет, вместо неё используйте «Е» — как в кроссворде.</p>
+        <p>Если буква повторяется, мы подсвечиваем её не больше раз, чем она встречается в ответе. Сначала отмечаем точные совпадения жёлтым, затем остальные — белым слева направо. Лишние повторы остаются серыми.</p>
+        <p>Например, если загадано «МЕШОК», в слове «ПЕНИЕ» первая «Е» будет жёлтой, а вторая — серой.</p>
+        <p>Буквы «Ё» в игре нет, вместо неё используйте «Е» — как в кроссворде.</p>
       </article>
     </section>
 
