@@ -8,16 +8,21 @@
   <meta name="referrer" content="no-referrer">
   <title>КВОРДЛИ</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="quordle.css?v=20">
-  <script src="quordle.js?v=18" defer></script>
+  <link rel="stylesheet" href="quordle.css?v=25">
+  <link rel="stylesheet" href="rating_card.css">
+  <script src="rating_card.js" defer></script>
+  <script src="quordle.js?v=22" defer></script>
 </head>
 <body data-screen="game">
   <div class="app-shell">
     <header class="app-header">
       <div class="wordmark" aria-label="Квордли"><span aria-hidden="true">К</span><span aria-hidden="true">В</span><span aria-hidden="true">О</span><span aria-hidden="true">Р</span><span aria-hidden="true">Д</span><span aria-hidden="true">Л</span><span aria-hidden="true">И</span></div>
       <nav class="header-actions" aria-label="Разделы игры">
-        <button class="icon-button" type="button" data-action="open-stats" aria-label="Открыть статистику" title="Статистика">
+        <button class="icon-button" type="button" data-action="open-stats" aria-label="Открыть статистику" title="Общая статистика">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h4v8H4zM10 4h4v16h-4zM16 8h4v12h-4z"/></svg>
+        </button>
+        <button class="icon-button" type="button" data-action="open-leaderboard" aria-label="Открыть рейтинг" title="Рейтинг">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v5a6 6 0 1 1-12 0ZM6 5H3v2a5 5 0 0 0 5 5M18 5h3v2a5 5 0 0 1-5 5M12 14v3a4 4 0 0 1-4 4h8a4 4 0 0 1-4-4"/></svg>
         </button>
         <button class="icon-button" type="button" data-action="open-settings" aria-label="Открыть настройки" title="Настройки">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 3-.6 2.3-1.8 1-2.3-.6-2.4 4.2 1.7 1.7v2.1l-1.7 1.7 2.4 4.2 2.3-.6 1.8 1 .6 2.3h5l.6-2.3 1.8-1 2.3.6 2.4-4.2-1.7-1.7v-2.1l1.7-1.7-2.4-4.2-2.3.6-1.8-1L14.5 3z"/><circle cx="12" cy="12.6" r="3.1"/></svg>
@@ -40,7 +45,7 @@
         <button class="icon-button" type="button" data-action="back-game" aria-label="Назад к игре" title="Назад к игре">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
         </button>
-        <h1 id="stats-title">Статистика</h1>
+        <h1 id="stats-title">Общая статистика</h1>
         <span class="heading-spacer" aria-hidden="true"></span>
       </div>
       <div class="stats-grid" aria-label="Личная статистика">
@@ -49,7 +54,10 @@
         <article class="stat-card"><strong class="stat-value" data-stat="average">—</strong><span class="stat-label">Попыток</span></article>
         <article class="stat-card"><strong class="stat-value" data-stat="max-streak">0</strong><span class="stat-label">Лучшая серия</span></article>
         <article class="stat-card"><strong class="stat-value" data-stat="win-streak">0</strong><span class="stat-label">Текущая серия</span></article>
-        <article class="stat-card stat-card--score"><span class="stat-score-number"><strong class="stat-value" data-stat="score">—</strong><span class="stat-score-delta" data-score-delta hidden></span></span><span class="stat-label">Рейтинг</span></article>
+        <button class="stat-card stat-card--score" type="button" data-action="open-leaderboard" aria-controls="leaderboard-screen" title="Открыть рейтинг">
+          <span class="stat-score-number"><strong class="stat-value" data-stat="score">—</strong><span class="stat-score-delta" data-score-delta hidden></span></span>
+          <span class="stat-label">Рейтинг</span>
+        </button>
       </div>
       <section class="distribution-section" aria-labelledby="distribution-title">
         <h2 id="distribution-title">Распределение попыток</h2>
@@ -72,6 +80,13 @@
         </div>
         <p class="rules-link-caption reminder-caption">о новых словах</p>
       </div>
+      <div class="settings-block">
+        <div class="reminder-heading">
+          <h2 id="enter-side-title">Кнопка ввода</h2>
+          <button id="enter-side-toggle" class="reminder-switch" type="button" role="switch" aria-checked="true" aria-labelledby="enter-side-title" aria-describedby="enter-side-caption" data-action="toggle-enter-side"><span></span></button>
+        </div>
+        <p id="enter-side-caption" class="rules-link-caption reminder-caption">удаление слева, ввод справа</p>
+      </div>
       <button class="settings-block rules-link" type="button" data-action="open-rules">
         <span class="rules-link-title">Правила</span>
         <span class="rules-link-caption">игры «Квордли»</span>
@@ -82,18 +97,6 @@
         <span class="rules-link-caption">расчета очков</span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
       </button>
-      <button class="settings-block rules-link" type="button" data-action="open-leaderboard">
-        <span class="rules-link-title">Рейтинг</span>
-        <span class="rules-link-caption">топ участников</span>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
-      </button>
-      <div class="settings-block">
-        <div class="reminder-heading">
-          <h2 id="enter-side-title">Кнопка ввода</h2>
-          <button id="enter-side-toggle" class="reminder-switch" type="button" role="switch" aria-checked="true" aria-labelledby="enter-side-title" aria-describedby="enter-side-caption" data-action="toggle-enter-side"><span></span></button>
-        </div>
-        <p id="enter-side-caption" class="rules-link-caption reminder-caption">удаление слева, ввод справа</p>
-      </div>
     </section>
 
     <section id="formula-screen" class="screen screen--formula" aria-labelledby="formula-title" hidden>
@@ -117,34 +120,35 @@
           </dl>
         </section>
         <section class="formula-section">
-          <h2>Рейтинг за последние 40 дней</h2>
-          <p>Берём до 30 последних завершённых партий. Чтобы попасть в рейтинг, нужно отгадать все&nbsp;4&nbsp;слова хотя&nbsp;бы в одной из них.</p>
-        </section>
-        <section class="formula-section">
           <h2>Бонус за серию</h2>
           <p><strong class="formula-bonus">+5</strong> за каждую победу подряд, до 50&nbsp;очков</p>
-          <p>Учитываем только самую длинную серию побед в этих партиях. Поражение прерывает серию, а&nbsp;пропуск дня — нет.</p>
+          <p>Учитываем только самую длинную серию побед в зачёте. Поражение прерывает серию, а&nbsp;пропуск дня — нет.</p>
+        </section>
+        <section class="formula-section">
+          <h2>Расчёт рейтинга</h2>
+          <p>Берём до 30 завершённых партий за последние 40 дней. Чтобы попасть в рейтинг, нужно выиграть хотя&nbsp;бы одну из них.</p>
           <div class="formula-equation">
             <span class="formula-sum">Рейтинг = сумма очков + бонус за серию</span>
             <span class="formula-maximum">Максимум — 1&nbsp;400 очков</span>
           </div>
-          <p class="formula-note">Даже после победы рейтинг может снизиться, если из&nbsp;зачёта выбыла более удачная партия.</p>
         </section>
+        <p class="formula-note">Даже после победы рейтинг может снизиться, если из&nbsp;зачёта выбыла более удачная партия.</p>
       </article>
     </section>
 
     <section id="leaderboard-screen" class="screen screen--leaderboard" aria-labelledby="leaderboard-title" hidden>
       <div class="page-heading">
-        <button class="icon-button" type="button" data-action="back-settings" aria-label="Назад к настройкам" title="Назад к настройкам">
+        <button class="icon-button" type="button" data-action="back-game" aria-label="Назад" title="Назад">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
         </button>
         <h1 id="leaderboard-title">Рейтинг</h1>
         <span class="heading-spacer" aria-hidden="true"></span>
       </div>
+      <p class="leaderboard-caption">считается по 30 завершённым партиям за последние 40 дней</p>
       <div class="leaderboard-content">
         <p id="leaderboard-status" class="leaderboard-status" role="status">Загрузка…</p>
         <table id="leaderboard-table" class="leaderboard-table" aria-label="Топ участников за последние 40 дней" hidden>
-          <thead><tr><th scope="col">Имя</th><th scope="col">Игр</th><th scope="col">Очки</th></tr></thead>
+          <thead><tr><th scope="col">Имя</th><th scope="col">Очки</th></tr></thead>
           <tbody id="leaderboard-rows"></tbody>
         </table>
       </div>

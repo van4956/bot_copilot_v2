@@ -8,11 +8,12 @@ from datetime import date, timedelta
 from unittest.mock import patch
 
 from prototypes.quordle.engine import GameError, QuordleEngine
+from prototypes.wordli.daily_calendar import CALENDAR_START, daily_boards, daily_word
 from prototypes.wordli.engine import LocalGameEngine
 
 
 class QuordleEngineTest(unittest.TestCase):
-    """Проверяет общий ввод, оценку партий и независимость личных циклов."""
+    """Проверяет общий календарь, раздельные ходы и оценку партий."""
 
     def setUp(self) -> None:
         """Готовит словарь с неполным остатком в два ответа."""
@@ -204,24 +205,68 @@ class QuordleEngineTest(unittest.TestCase):
         self.assertFalse(self.engine.can_define(self.profile, "АРГОН", self.day))
 
     def test_real_dictionary_and_independent_players(self) -> None:
-        """Второй профиль получает собственные ответы, ходы и историю."""
+        """Игроки получают одинаковые поля, но независимые ходы и историю."""
         engine = QuordleEngine(rng=random.Random(9))
         first: dict = {}
         second: dict = {}
-        start = engine.bootstrap(first, self.day)
-        other = engine.bootstrap(second, self.day)
+        day = CALENDAR_START
+        start = engine.bootstrap(first, day)
+        other = engine.bootstrap(second, day)
         self.assertGreaterEqual(start["dictionary"]["answers"], 4)
         self.assertEqual(start["dictionary"], other["dictionary"])
-        self.assertNotEqual(
+        self.assertEqual(
             first["history"][0]["answers"], second["history"][0]["answers"]
         )
         answers = first["history"][0]["answers"]
         for answer in answers[:2]:
-            engine.submit(first, answer, self.day)
+            engine.submit(first, answer, day)
         for _ in range(7):
-            view = engine.submit(first, answers[0], self.day)
+            view = engine.submit(first, answers[0], day)
         self.assertEqual(view["game"]["result_score"], 10)
-        self.assertEqual(engine.public_state(second, self.day), other)
+        self.assertEqual(engine.public_state(second, day), other)
+
+    def test_shared_calendar_across_cycles(self) -> None:
+        """Циклы не пересекаются в один день и не зависят от порядка слов."""
+        real = QuordleEngine()._answers
+        for words in (real, real[:8], real[:5]):
+            days = len(words) // 4
+            reversed_words = tuple(reversed(words))
+            seen: set[str] = set()
+            for offset in range(2 * len(words)):
+                day = CALENDAR_START + timedelta(days=offset)
+                cycle, boards = daily_boards(words, day)
+                self.assertEqual(cycle, offset // days + 1)
+                if offset % days == 0:
+                    seen.clear()
+                self.assertEqual(len(set(boards)), 4)
+                self.assertTrue(seen.isdisjoint(boards))
+                seen.update(boards)
+                self.assertNotIn(daily_word(reversed_words, day), boards)
+                self.assertEqual(daily_boards(reversed_words, day), (cycle, boards))
+
+    def test_transition_preserves_game_and_skips_missed_days(self) -> None:
+        """Старые ходы остаются личными, пропуск не сдвигает календарь."""
+        self.day = CALENDAR_START - timedelta(days=1)
+        self.engine.bootstrap(self.profile, self.day)
+        self.solve()
+        self.next_day()
+        # Уже выданная четвёрка на дату перехода отличается от общей.
+        self.answers_now.reverse()
+        self.move(self.answers_now[0])
+        self.engine.set_draft(self.profile, "КО", self.day)
+        saved = deepcopy(self.profile)
+        self.engine.bootstrap(self.profile, self.day)
+        self.assertEqual(self.profile, saved)
+
+        later = self.day + timedelta(days=5)
+        stats = self.engine.stats(self.profile, later)
+        state = self.engine.bootstrap(self.profile, later)
+        newcomer: dict = {}
+        self.engine.bootstrap(newcomer, later)
+        self.assertEqual(self.profile["history"][:-1], saved["history"])
+        self.assertEqual(self.profile["history"][-1], newcomer["history"][0])
+        self.assertEqual(state["stats"], stats)
+        self.assertEqual(state["stats"]["wins"], 1)
 
     def test_rating_distribution_and_delta(self) -> None:
         """Проверяет начисление с первой победы и дальнейший прирост."""

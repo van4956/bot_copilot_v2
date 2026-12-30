@@ -28,7 +28,13 @@ from .telegram_client import TelegramClient
 STATIC_ROOT = Path(__file__).resolve().parent
 ROOT = STATIC_ROOT.parents[1]
 PG_FILE = ROOT / "local_testing/data/quordle-runtime/postgres.env"
-ASSETS = {"index.html", "quordle.js", "quordle.css"}
+ASSETS = {
+    "index.html": STATIC_ROOT / "index.html",
+    "quordle.js": STATIC_ROOT / "quordle.js",
+    "quordle.css": STATIC_ROOT / "quordle.css",
+    "rating_card.js": STATIC_ROOT.parent / "wordli" / "rating_card.js",
+    "rating_card.css": STATIC_ROOT.parent / "wordli" / "rating_card.css",
+}
 TUNNEL = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com\Z")
 LOGGER = logging.getLogger(__name__)
 REMINDER_POLL_INTERVAL = 15
@@ -185,7 +191,7 @@ def create_app(
                 "connect-src 'self'; base-uri 'none'; object-src 'none'"
             ),
         }
-        return web.FileResponse(STATIC_ROOT / name, headers=headers)
+        return web.FileResponse(ASSETS[name], headers=headers)
 
     async def api(request: web.Request) -> web.Response:
         """Проверяет источник и вызывает разрешённую игровую операцию."""
@@ -257,7 +263,7 @@ def create_app(
     app.router.add_get("/health", health)
     app.router.add_post("/api/{action}", api)
     app.router.add_get("/", static)
-    app.router.add_get("/{name:index.html|quordle.js|quordle.css}", static)
+    app.router.add_get("/{name}", static)
     return app
 
 

@@ -72,13 +72,17 @@ button:focus-visible {
 
 .wordmark {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1;
+  min-width: 0;
+  margin-inline-end: 8px;
+  container-type: inline-size;
   gap: 2px;
   user-select: none;
 }
 
 .wordmark span {
   display: grid;
+  min-width: 0;
   width: 31px;
   height: 33px;
   place-items: center;
@@ -93,6 +97,7 @@ button:focus-visible {
 
 .header-actions {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 5px;
 }
@@ -328,6 +333,11 @@ button:focus-visible {
 
 .heading-spacer { flex: 0 0 40px; width: 40px; }
 
+.screen--stats .page-heading h1 {
+  font-size: clamp(15px, 10vw - 13px, 25px);
+  text-align: center;
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -366,6 +376,8 @@ button:focus-visible {
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
+
+.stat-card--score:is(:hover, :focus-visible) .stat-label { color: var(--white); }
 
 .stat-score-number { position: relative; display: block; line-height: 1; }
 .stat-score-delta { position: absolute; top: 50%; left: calc(100% + 3px); transform: translateY(-50%); color: #929292; font-size: 10px; font-weight: 400; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -493,7 +505,8 @@ button:focus-visible {
   line-height: 1.45;
 }
 .formula-section { display: grid; gap: 13px; min-width: 0; }
-.formula-section + .formula-section { padding-top: 20px; border-top: 1px solid var(--line); }
+.formula-section + .formula-section,
+.formula-section + .formula-note { padding-top: 20px; border-top: 1px solid var(--line); }
 .rules-content.formula-content h2 { margin: 0; font-size: 22px; font-weight: 400; line-height: 1.3; }
 .formula-content .formula-section p { margin: 0; color: var(--text); font-size: 15px; text-wrap: pretty; }
 .formula-awards { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
@@ -515,15 +528,23 @@ button:focus-visible {
   text-align: center;
 }
 .formula-maximum { font-size: 19px; font-weight: 600; }
-.formula-content .formula-section .formula-note { color: var(--muted); font-size: 13px; line-height: 1.43; }
+.formula-content .formula-note { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.43; }
 
+.screen--leaderboard .page-heading { margin-bottom: 4px; }
+.leaderboard-caption {
+  margin: 0 0 22px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+}
 .leaderboard-content { padding: 20px 15px; border-radius: 24px; background: var(--surface); }
 .leaderboard-status { margin: 0 0 15px; color: var(--muted); font-size: 14px; line-height: 1.5; }
 .leaderboard-status:empty { display: none; }
 .leaderboard-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
 .leaderboard-table th { padding: 0 8px 14px; color: var(--muted); font-weight: 400; text-align: left; }
-.leaderboard-table th:nth-child(2), .leaderboard-table td:nth-child(2) { width: 62px; text-align: right; }
-.leaderboard-table th:nth-child(3), .leaderboard-table td:nth-child(3) { width: 66px; text-align: right; }
+.leaderboard-table th:nth-child(2), .leaderboard-table td:nth-child(2) { width: 66px; text-align: right; }
 .leaderboard-table td { padding: 14px 8px; border-top: 0; font-variant-numeric: tabular-nums; vertical-align: middle; }
 .leaderboard-table tbody > tr:first-child td, .leaderboard-separator + tr td { border-top: 0; }
 .leaderboard-name { display: flex; align-items: baseline; gap: 10px; }
@@ -864,8 +885,6 @@ button:focus-visible {
 @media (max-width: 350px) {
   :root { --key-gap: 4px; --board-gap: 6px; }
   .app-shell { padding-left: 14px; padding-right: 14px; }
-  .header-actions { gap: 2px; }
-  .header-actions .icon-button { flex-basis: 34px; width: 34px; }
   .wordmark span { width: 27px; height: 30px; font-size: 24px; }
   .stat-label { font-size: 11px; }
   .stat-score-delta { font-size: 8px; }
@@ -885,6 +904,16 @@ button:focus-visible {
   .leaderboard-content { padding-right: 9px; padding-left: 9px; }
   .leaderboard-table { font-size: 13px; }
   .leaderboard-table td, .leaderboard-table th { padding-right: 5px; padding-left: 5px; }
+}
+
+@media (max-width: 399px) {
+  .header-actions { gap: 2px; }
+  .header-actions .icon-button { flex-basis: auto; width: clamp(34px, 10vw, 40px); }
+}
+
+/* На узком экране уменьшаем буквы логотипа, не перекрывая кнопки. */
+@container (max-width: 162px) {
+  .wordmark span { max-height: 20cqw; font-size: min(26px, 16cqw); }
 }
 
 @media (min-width: 351px) and (max-width: 405px) {

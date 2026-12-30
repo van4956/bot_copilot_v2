@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 import asyncpg
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from .engine import GameError, QuordleEngine
 from .server import PG_FILE, create_app, initialise_connection
@@ -133,6 +133,10 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(card["definition"], "Пояснение слова.")
             storage.get_definition_permission.assert_awaited_with(123, "ПАРУС")
             catalog.lookup.assert_called_once_with("ПАРУС")
+            for path in ("/rating_card.js", "/rating_card.css"):
+                response = await client.get(path)
+                self.assertEqual(response.status, 200)
+                self.assertIn("rating-trigger", await response.text())
             response = await client.get("/storage.py")
             self.assertEqual(response.status, 404)
 
@@ -145,6 +149,62 @@ class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
         """Собирает идеальную победу в указанный день."""
         answers = ["ПАРУС", "КОШКА", "ГРУША", "ЛИМОН"]
         return {"day": day, "answers": answers, "guesses": answers}
+
+    async def test_rating_api_public_details(self) -> None:
+        """Частичное решение даёт очки, но не победу и не попытки в среднем."""
+        now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
+        history = [self.win("2026-11-01")]
+        history.extend(self.win(f"2026-12-{day:02}") for day in range(7, 12))
+        history[2]["guesses"] = ["АРГОН"] + history[2]["answers"]
+        history[3]["guesses"] = ["ПАРУС", "КОШКА"] + ["АРГОН"] * 7
+        history[4]["guesses"] = ["АРГОН"] * 3 + history[4]["answers"]
+        history[5]["guesses"] = ["ПАРУС"]
+        player = {
+            "user_id": 123,
+            "display_name": "Анна",
+            "timezone_name": "UTC",
+            "game_data": {"history": history},
+        }
+        pool = MagicMock()
+        pool.fetch = AsyncMock(return_value=[player])
+        storage = Storage(pool, QuordleEngine(), clock=lambda: now)
+        token = "fixture-token"
+        app = create_app(
+            storage, Mock(), origin="https://quordle.test", token=token,
+            allowed={123},
+        )
+        stream = Mock()
+        stream.readany = AsyncMock(side_effect=[b"{}", b""])
+        request = make_mocked_request(
+            "POST",
+            "/api/rating",
+            headers={
+                "Host": "quordle.test",
+                "Content-Type": "application/json",
+                "X-Telegram-Init-Data": signed_data(123, token),
+            },
+            match_info={"action": "rating"},
+            payload=stream,
+            app=app,
+        )
+        route = await app.router.resolve(request)
+        response = await route.handler(request)
+        self.assertEqual(response.status, 200)
+        expected = {
+            "name": "Анна",
+            "rank": 1,
+            "is_self": True,
+            "played": 4,
+            "score": 135,
+            "details": {
+                "wins": 3,
+                "average": (4 + 5 + 7) / 3,
+                "best_streak": 2,
+                "points": 45 + 40 + 10 + 30,
+                "bonus": 10,
+            },
+        }
+        self.assertEqual(json.loads(response.text), {"rating": [expected]})
 
     async def test_refresh_only_changed_rating(self) -> None:
         """Убирает устаревший рейтинг, сохраняя число игр за всё время."""
@@ -208,11 +268,15 @@ class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
     async def test_rating_includes_self_outside_top_ten(self) -> None:
         """Десятка лидеров с одинаковым местом не скрывает строку игрока."""
         now = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
-        wins = [self.win("2026-12-09"), self.win("2026-12-10")]
+        wins = [
+            self.win((now.date() - timedelta(days=days)).isoformat())
+            for days in range(31, 0, -1)
+        ]
+        wins[0]["guesses"] = ["АРГОН"] * 5 + wins[0]["answers"]
         pool = MagicMock()
         pool.fetch = AsyncMock(return_value=[
             {"user_id": uid, "display_name": str(uid), "timezone_name": "UTC",
-             "game_data": {"history": wins if uid != 12 else wins[:1]}}
+             "game_data": {"history": wins if uid != 12 else wins[-1:]}}
             for uid in range(12, 0, -1)
         ])
         storage = Storage(pool, QuordleEngine(), clock=lambda: now)
@@ -222,6 +286,28 @@ class RatingRefreshTest(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual([row["rank"] for row in rows], [1] * 10 + [2])
         self.assertTrue(rows[-1]["is_self"])
+        for row in rows:
+            self.assertEqual(set(row), {
+                "rank", "name", "played", "score", "is_self", "details",
+            })
+            played = 1 if row["is_self"] else 30
+            self.assertEqual(row["played"], played)
+            self.assertEqual(row["details"], {
+                "wins": played,
+                "average": 4.0,
+                "best_streak": played,
+                "points": 45 * played,
+                "bonus": 5 if row["is_self"] else 50,
+            })
+            types = {key: type(val) for key, val in row["details"].items()}
+            self.assertEqual(types, {
+                "wins": int,
+                "average": float,
+                "best_streak": int,
+                "points": int,
+                "bonus": int,
+            })
+            self.assertEqual(row["score"], 50 if row["is_self"] else 1400)
 
     async def test_refresh_rejects_other_database(self) -> None:
         """Не читает и не меняет профили за пределами тестовой базы."""

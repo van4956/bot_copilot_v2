@@ -717,7 +717,9 @@ class WordliStorage:
                     history = self._rules.migrate_history(
                         history, profile["dictionary_id"], today
                     )
-                stats = self._rules.statistics(history, today=today)
+                stats = self._rules.statistics(
+                    history, today=today, include_rating_details=True
+                )
             except GameError:
                 # Повреждённый профиль не меняем и не включаем в публичную доску.
                 continue
@@ -729,6 +731,7 @@ class WordliStorage:
                     "name": _display_name(data.get("name", "Игрок")),
                     "played": stats["rating_played"],
                     "score": stats["score"],
+                    "details": stats["details"],
                     "is_self": profile["user_id"] == user_id,
                 }
             )

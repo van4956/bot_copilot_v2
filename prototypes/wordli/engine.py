@@ -8,10 +8,13 @@ import re
 import secrets
 import unicodedata
 from collections import Counter
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta, timezone
 from math import gcd
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
+
+from .daily_calendar import CALENDAR_START, daily_word
 
 WORD_LENGTH = 5
 MAX_ATTEMPTS = 6
@@ -30,7 +33,18 @@ DAY_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 STATE_PRIORITY = {"absent": 1, "present": 2, "correct": 3}
 LEGACY_DICTIONARY_ID = "ru5-opencorpora-wordfreq-v1-165050f1e2b8"
 SCORE_VERSION = "rolling-30-40-v1"
-RatingResult = tuple[date, bool, int]
+# Старые вызовы расчёта очков не передают число попыток.
+RatingResult = tuple[date, bool, int] | tuple[date, bool, int, int]
+
+
+class RatingDetails(TypedDict):
+    """Публичные показатели игрока за зачётное окно."""
+
+    wins: int
+    average: float
+    best_streak: int
+    points: int
+    bonus: int
 
 
 class GameError(ValueError):
@@ -84,42 +98,68 @@ def evaluate_guess(answer: str, guess: str) -> list[str]:
     return states
 
 
-def _window_score(results: list[RatingResult], today: date) -> tuple[int | None, int]:
-    """Суммирует очки и один бонус за лучшую серию в зачётном окне."""
+def _window_score(
+    results: Sequence[RatingResult], today: date, *, include_details: bool = False
+) -> tuple[int | None, int, RatingDetails | None]:
+    """Считает очки и показатели карточки по одним и тем же партиям."""
     played = points = streak = best = 0
-    for day, won, earned in results[-RATING_GAMES:]:
+    wins = winning_attempts = 0
+    for result in results[-RATING_GAMES:]:
+        day, won, earned = result[:3]
         if (today - day).days >= RATING_DAYS:
             continue
         played += 1
         points += earned
         streak = streak + 1 if won else 0
         best = max(best, streak)
-    score = points + min(5 * best, 50) if best else None
-    return score, played
+        if include_details and won:
+            if len(result) != 4:
+                raise ValueError("Для карточки рейтинга нужно число попыток.")
+            wins += 1
+            winning_attempts += result[3]
+    bonus = min(5 * best, 50)
+    score = points + bonus if best else None
+    details = None
+    if wins:
+        details = RatingDetails(
+            wins=wins,
+            average=winning_attempts / wins,
+            best_streak=best,
+            points=points,
+            bonus=bonus,
+        )
+    return score, played, details
 
 
-def rating_summary(results: list[RatingResult], today: date) -> dict[str, int | None]:
+def rating_summary(
+    results: Sequence[RatingResult], today: date, *, include_details: bool = False
+) -> dict[str, int | RatingDetails | None]:
     """Считает рейтинг обеих игр по завершённым партиям в хронологическом порядке."""
     end = len(results)
     while end and results[end - 1][0] > today:
         end -= 1
     # Для сравнения до и после последнего хода нужна ещё одна партия.
     recent = results[max(0, end - RATING_GAMES - 1) : end]
-    score, played = _window_score(recent, today)
+    score, played, details = _window_score(
+        recent, today, include_details=include_details
+    )
     delta = None
     if score is not None:
         # Старение истории за дни отсутствия не приписываем последней игре.
         last_day = recent[-1][0]
-        before, _ = _window_score(recent[:-1], last_day)
+        before, _, _ = _window_score(recent[:-1], last_day)
         if before is not None:
-            after, _ = _window_score(recent, last_day)
+            after, _, _ = _window_score(recent, last_day)
             if after is not None:
                 delta = after - before
-    return {
+    summary: dict[str, int | RatingDetails | None] = {
         "score": score,
         "score_delta": delta or None,
         "rating_played": played,
     }
+    if details is not None:
+        summary["details"] = details
+    return summary
 
 
 def rank_participants(participants: list[dict[str, Any]]) -> None:
@@ -246,31 +286,18 @@ class LocalGameEngine:
                 return self.dictionary_for_id(LEGACY_DICTIONARY_ID)
         return self
 
-    def _new_record(
+    def _personal_word(
         self,
-        records: dict[tuple[str, int], dict[str, Any]],
+        used: set[str],
         day: date,
-        index: int,
         player_id: int,
-    ) -> dict[str, Any]:
-        """Резервирует персональное слово, которое ещё не выдавалось."""
-        used = {record["answer"] for record in records.values()}
+    ) -> str:
+        """Сохраняет прежнюю выдачу до даты перехода на общий календарь."""
         available = [word for word in self._answers if word not in used]
-        if not available:
-            raise GameError("no_more_words", "Все доступные слова уже сыграны.", 409)
         if player_id:
-            answer = secrets.choice(available)
-        else:
-            preferred = self.word_for_game(day, index)
-            answer = preferred if preferred in available else available[0]
-        return {
-            "day": day.isoformat(),
-            "index": index,
-            "guesses": [],
-            "draft": "",
-            "answer": answer,
-            "dictionary_id": self.dictionary_id,
-        }
+            return secrets.choice(available)
+        preferred = self.word_for_game(day)
+        return preferred if preferred in available else available[0]
 
     @staticmethod
     def _read_dictionary_words(value: Any) -> set[str]:
@@ -288,15 +315,17 @@ class LocalGameEngine:
         return words
 
     def word_for_day(self, day: date) -> str:
-        """Возвращает внутренний ответ дня без повторов в пределах цикла."""
+        """Возвращает слово общего календаря или старого локального режима."""
         if type(day) is not date:
             raise ValueError("Ожидается календарная дата")
-        return self._answers[day.toordinal() % len(self._answers)]
+        if day >= CALENDAR_START:
+            return daily_word(self._answers, day)
+        return self.word_for_game(day)
 
     def word_for_game(self, day: date, index: int = 0) -> str:
-        """Выбирает слово партии, исключая дневной ответ из повторных игр."""
+        """Восстанавливает старые партии без сохранённого ответа."""
         _read_index(index)
-        daily = self.word_for_day(day)
+        daily = self._answers[day.toordinal() % len(self._answers)]
         if index == 0:
             return daily
         if len(self._answers) < 2:
@@ -328,12 +357,25 @@ class LocalGameEngine:
         current = _today(today)
         records = self._read_history(history, current)
         day_key = current.isoformat()
-        if (day_key, 0) not in records:
-            used = {record["answer"] for record in records.values()}
-            if len(records) >= MAX_HISTORY_RECORDS and self._answer_words - used:
+        shared = current >= CALENDAR_START
+        used = set() if shared else {record["answer"] for record in records.values()}
+        if (day_key, 0) not in records and (shared or self._answer_words - used):
+            if len(records) >= MAX_HISTORY_RECORDS:
                 raise _invalid_history()
-            if self._answer_words - used:
-                records[(day_key, 0)] = self._new_record(records, current, 0, player_id)
+            answer = (
+                self.word_for_day(current)
+                if shared
+                else self._personal_word(used, current, player_id)
+            )
+            records[(day_key, 0)] = {
+                "day": day_key,
+                "index": 0,
+                "guesses": [],
+                "draft": "",
+                "answer": answer,
+                "dictionary_id": self.dictionary_id,
+            }
+            used.add(answer)
         games = [
             self._evaluate_game(record, current)
             for _, record in sorted(records.items())
@@ -353,8 +395,12 @@ class LocalGameEngine:
                 "keyboard": {},
             },
         )
-        used = {record["answer"] for record in records.values()}
-        remaining = len(self._answer_words - used)
+        if shared:
+            # После последнего ответа сразу доступен следующий полный цикл.
+            elapsed = (current - CALENDAR_START).days + 1
+            remaining = len(self._answers) - elapsed % len(self._answers)
+        else:
+            remaining = len(self._answer_words - used)
         expires = datetime.combine(current + timedelta(days=1), time(), timezone.utc)
         return {
             "day": current.isoformat(),
@@ -371,7 +417,13 @@ class LocalGameEngine:
             "availability": {"remaining": remaining, "exhausted": remaining == 0},
         }
 
-    def statistics(self, history: list, today: date | None = None) -> dict[str, Any]:
+    def statistics(
+        self,
+        history: list,
+        today: date | None = None,
+        *,
+        include_rating_details: bool = False,
+    ) -> dict[str, Any]:
         """Считает статистику без выдачи нового слова и изменения истории."""
         current = _today(today)
         records = self._read_history(history, current)
@@ -379,7 +431,9 @@ class LocalGameEngine:
             self._evaluate_game(record, current)
             for _, record in sorted(records.items())
         ]
-        return self._statistics(games, current)
+        return self._statistics(
+            games, current, include_rating_details=include_rating_details
+        )
 
     def submit(
         self,
@@ -554,7 +608,13 @@ class LocalGameEngine:
             "keyboard": keyboard,
         }
 
-    def _statistics(self, games: list[dict[str, Any]], today: date) -> dict[str, Any]:
+    def _statistics(
+        self,
+        games: list[dict[str, Any]],
+        today: date,
+        *,
+        include_rating_details: bool = False,
+    ) -> dict[str, Any]:
         """Считает статистику и изменение очков за последнюю завершённую игру."""
         completed = [game for game in games if game["outcome"] is not None]
         played = len(completed)
@@ -573,7 +633,7 @@ class LocalGameEngine:
             won = game["outcome"] == "win"
             used = len(game["guesses"])
             points = 20 + 5 * (MAX_ATTEMPTS - used) if won else 0
-            results.append((day, won, points))
+            results.append((day, won, points, used))
             if won:
                 distribution[used - 1] += 1
                 wins += 1
@@ -597,7 +657,7 @@ class LocalGameEngine:
             "average": average,
             "win_rate": wins / played * 100 if played else 0.0,
             "distribution": distribution,
-            **rating_summary(results, today),
+            **rating_summary(results, today, include_details=include_rating_details),
             "score_version": SCORE_VERSION,
         }
 

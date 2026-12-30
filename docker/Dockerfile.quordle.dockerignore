@@ -10,6 +10,9 @@
 !prototypes/quordle/quordle.css
 !prototypes/quordle/quordle.js
 !prototypes/wordli/engine.py
+!prototypes/wordli/daily_calendar.py
+!prototypes/wordli/rating_card.js
+!prototypes/wordli/rating_card.css
 !prototypes/wordli/definitions.py
 !prototypes/wordli/telegram_auth.py
 !prototypes/wordli/data/ru5.json

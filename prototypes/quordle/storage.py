@@ -358,7 +358,7 @@ class Storage:
                 continue
             try:
                 today, _ = _game_period(now, row["timezone_name"], profile)
-                stats = self.engine.stats(profile, today)
+                stats = self.engine.stats(profile, today, include_rating_details=True)
             except (KeyError, IndexError, TypeError, ValueError):
                 # Повреждённая история не должна закрывать доску остальным.
                 continue
@@ -369,6 +369,7 @@ class Storage:
                 "name": row["display_name"],
                 "played": stats["rating_played"],
                 "score": stats["score"],
+                "details": stats["details"],
                 "is_self": row["user_id"] == user_id,
             })
         rank_participants(participants)

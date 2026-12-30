@@ -1,4 +1,4 @@
-"""Правила КВОРДЛИ: четыре поля, общие ходы и личная колода."""
+"""Правила КВОРДЛИ: четыре поля, общие ходы и календарь ответов."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from prototypes.wordli.daily_calendar import BOARD_COUNT, CALENDAR_START, daily_boards
 from prototypes.wordli.engine import (
     DEFAULT_DICTIONARY,
     STATE_PRIORITY,
@@ -18,7 +19,6 @@ from prototypes.wordli.engine import (
     rating_summary,
 )
 
-BOARD_COUNT = 4
 MAX_ATTEMPTS = 9
 Profile = dict[str, Any]
 Record = dict[str, Any]
@@ -84,10 +84,8 @@ class QuordleEngine:
             raise ValueError("Некорректный набор ответов КВОРДЛИ")
         self._rng = rng if rng is not None else random.SystemRandom()
 
-    def _deal(self, profile: Profile, day: date, index: int) -> None:
-        """Резервирует четыре ответа; остаток двух циклов не смешивает."""
-        if not profile:
-            profile.update(history=[], deck=[], cycle=0, dictionary_id=None)
+    def _personal_draw(self, profile: Profile) -> list[str]:
+        """Выдаёт слова из личной колоды только до перехода на календарь."""
         if (
             profile["dictionary_id"] != self.dictionary_id
             or len(profile["deck"]) < BOARD_COUNT
@@ -101,6 +99,17 @@ class QuordleEngine:
         deck = profile["deck"]
         answers = deck[-BOARD_COUNT:]
         del deck[-BOARD_COUNT:]
+        return answers
+
+    def _deal(self, profile: Profile, day: date, index: int) -> None:
+        """Закрепляет новые ответы, не затрагивая уже выданные партии."""
+        if not profile:
+            profile.update(history=[], deck=[], cycle=0, dictionary_id=None)
+        if day >= CALENDAR_START:
+            cycle, answers = daily_boards(self._answers, day)
+            profile.update(deck=[], cycle=cycle, dictionary_id=self.dictionary_id)
+        else:
+            answers = self._personal_draw(profile)
         profile["history"].append({
             "day": day.isoformat(),
             "index": index,
@@ -203,7 +212,13 @@ class QuordleEngine:
             and _answer_revealed(status, value in found)
         )
 
-    def stats(self, profile: Profile, today: date | None = None) -> dict:
+    def stats(
+        self,
+        profile: Profile,
+        today: date | None = None,
+        *,
+        include_rating_details: bool = False,
+    ) -> dict[str, Any]:
         """Считает статистику всех циклов, не оценивая просроченные партии."""
         day = _today(today)
         played = wins = streak = maximum = winning_attempts = 0
@@ -220,9 +235,10 @@ class QuordleEngine:
             result = _points(status, solved, attempts)
             if result is None:
                 continue
-            results.append((date.fromisoformat(record["day"]), status == "won", result))
+            won = status == "won"
+            results.append((date.fromisoformat(record["day"]), won, result, attempts))
             played += 1
-            if status == "won":
+            if won:
                 wins += 1
                 streak += 1
                 maximum = max(maximum, streak)
@@ -237,7 +253,7 @@ class QuordleEngine:
             "win_streak": streak, "max_streak": maximum,
             "average": winning_attempts / wins if wins else None,
             "distribution": distribution,
-            **rating_summary(results, day),
+            **rating_summary(results, day, include_details=include_rating_details),
         }
 
     def public_state(self, profile: Profile, today: date | None = None) -> dict:

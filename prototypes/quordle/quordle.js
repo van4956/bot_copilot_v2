@@ -36,6 +36,7 @@
   const hoverCapable = window.matchMedia('(hover: hover) and (pointer: fine)');
   let state = null, screen = 'game', cursor = 0, cells = Array(5).fill(' ');
   let queue = Promise.resolve(), busy = false, draftTimer, toastTimer, ratingGeneration = 0;
+  let leaderboardFromStats = false;
   let invalid = false, definitionToken = 0, anchor = null, hoverTimer, rolloverRetryAt = 0;
   let serverClock = null;
   let enterOnRight = true;
@@ -104,9 +105,14 @@
   }
   function setScreen(name) {
     closeDefinition();
+    window.RatingCard?.close();
     hideToast();
     screen = name;
     document.body.dataset.screen = name;
+    const tab = ['rules', 'formula'].includes(name) ? 'settings' : name;
+    document.querySelectorAll('.header-actions [data-action^="open-"]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.action === `open-${tab}`));
+    });
     for (const section of sectionNames) $(section + '-screen').hidden = section !== name;
     document.querySelector('.app-shell').classList.toggle('app-shell--closed', name === 'closed');
     drawActionKeys();
@@ -118,6 +124,13 @@
   }
   function home() {
     setScreen(finished() ? 'summary' : !state?.game || active() ? 'game' : 'exhausted');
+  }
+  function goBack() {
+    if (screen === 'leaderboard' && leaderboardFromStats) {
+      setScreen('stats');
+      document.querySelector('.stat-card--score').focus({preventScroll: true});
+    } else if (['rules', 'formula'].includes(screen)) setScreen('settings');
+    else home();
   }
   function hints(board) {
     const result = Array(5).fill('');
@@ -418,10 +431,10 @@
         if (item.is_self) row.setAttribute('aria-current', 'true');
         const name = el('td'), wrap = el('div', 'leaderboard-name'), label = el('span', 'leaderboard-label');
         const full = String(item.name || 'Игрок');
-        label.title = full;
         label.textContent = [...full].length > 14 ? [...full].slice(0, 14).join('') + '..' : full;
+        window.RatingCard?.attach(label, item);
         wrap.append(el('span', 'leaderboard-rank', item.rank), label);
-        name.append(wrap); row.append(name, el('td', '', item.played), el('td', '', item.score));
+        name.append(wrap); row.append(name, el('td', '', item.score));
         return row;
       });
       $('leaderboard-rows').replaceChildren(...rows);
@@ -520,9 +533,10 @@
       clearInvalid(); cursor = Number(target.dataset.col); drawBoards(); return;
     }
     const action = target.dataset.action;
+    if (action === 'open-leaderboard') leaderboardFromStats = target.classList.contains('stat-card--score');
     if (action?.startsWith('open-')) setScreen(action.slice(5));
-    else if (action === 'back-settings') setScreen('settings');
-    else if (action === 'back-game' || action === 'reopen-app') home();
+    else if (action === 'back-settings' || action === 'back-game') goBack();
+    else if (action === 'reopen-app') home();
     else if (action === 'toggle-reminder') toggleReminder();
     else if (action === 'toggle-enter-side') toggleEnterSide();
     else if (action === 'close-app') closeApp();
@@ -546,8 +560,7 @@
     if (event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return;
     if (event.key === 'Escape') {
       if (anchor) { const btn = anchor; closeDefinition(); btn.focus(); }
-      else if (['rules','formula','leaderboard'].includes(screen)) setScreen('settings');
-      else if (screen !== 'game') home();
+      else if (screen !== 'game') goBack();
       return;
     }
     if (screen !== 'game' || !active() || busy) return;

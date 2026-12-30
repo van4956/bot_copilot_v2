@@ -671,6 +671,7 @@
         let settings = null;
         let settingsBusy = false;
         let leaderboardBusy = false;
+        let leaderboardFromStats = false;
         let leaderboardMeasure;
         const definitions = createDefinitionPopover(doc, (word, requestOptions) => requestApi(
             serverMode ? win.WordliTelegram.createAuthenticatedFetch(win) : win.fetch.bind(win),
@@ -687,7 +688,8 @@
                 if (width <= 0) return;
                 const style = win.getComputedStyle(label);
                 leaderboardMeasure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-                label.textContent = formatLeaderboardName(label.dataset.fullName, width - 0.5,
+                const text = label.firstElementChild || label;
+                text.textContent = formatLeaderboardName(label.dataset.fullName, width - 0.5,
                     text => leaderboardMeasure.measureText(text).width, win.Intl);
             });
         }
@@ -1020,7 +1022,7 @@
                         const separator = doc.createElement('tr');
                         separator.className = 'leaderboard-separator';
                         const cell = doc.createElement('td');
-                        cell.colSpan = 3;
+                        cell.colSpan = 2;
                         cell.setAttribute('aria-label', 'Пропущенные участники');
                         separator.appendChild(cell);
                         fragment.appendChild(separator);
@@ -1037,13 +1039,12 @@
                     label.className = 'leaderboard-label';
                     label.dataset.fullName = item.name;
                     label.textContent = formatLeaderboardName(item.name);
+                    win.RatingCard?.attach(label, item);
                     content.append(rank, label);
                     name.appendChild(content);
-                    const played = doc.createElement('td');
-                    played.textContent = String(item.played);
                     const score = doc.createElement('td');
                     score.textContent = String(item.score);
-                    row.append(name, played, score);
+                    row.append(name, score);
                     fragment.appendChild(row);
                 });
                 doc.getElementById('leaderboard-rows').replaceChildren(fragment);
@@ -1056,6 +1057,7 @@
         }
         function showScreen(next) {
             definitions?.close();
+            win.RatingCard?.close();
             clearMessage(true);
             if (next !== 'game') stopConfetti();
             if (revealActive) { cancelReveal(); renderBoard(); renderKeyboard(); }
@@ -1068,17 +1070,21 @@
             }
             doc.body.dataset.screen = screen;
             if (screen === 'game' && state) board.focus({preventScroll: true});
-            doc.querySelectorAll('[data-action="open-stats"], [data-action="open-settings"]').forEach(button => {
-                button.setAttribute('aria-pressed', String(button.dataset.action === `open-${screen}`
-                    || (button.dataset.action === 'open-settings' && ['rules', 'formula', 'leaderboard'].includes(screen))));
+            const tab = ['rules', 'formula'].includes(screen) ? 'settings' : screen;
+            doc.querySelectorAll('.header-actions [data-action^="open-"]').forEach(button => {
+                button.setAttribute('aria-pressed', String(button.dataset.action === `open-${tab}`));
             });
         }
         function homeScreen() {
             if (state?.game.status === 'exhausted') return 'exhausted';
             return state?.game.outcome && summaryReady ? 'summary' : 'game';
         }
-        function returnToGame() {
-            showScreen(homeScreen());
+        function goBack() {
+            if (screen === 'leaderboard' && leaderboardFromStats) {
+                showScreen('stats');
+                doc.querySelector('.stat-card--score').focus({preventScroll: true});
+            } else if (['rules', 'formula'].includes(screen)) showScreen('settings');
+            else showScreen(homeScreen());
         }
         function refresh() {
             if (doc.visibilityState === 'hidden' || client.busy) return;
@@ -1259,11 +1265,15 @@
             else if (action === 'open-settings') { showScreen('settings'); renderReminder(); loadSettings(); }
             else if (action === 'open-rules') showScreen('rules');
             else if (action === 'open-formula') showScreen('formula');
-            else if (action === 'open-leaderboard') { showScreen('leaderboard'); loadLeaderboard(); }
+            else if (action === 'open-leaderboard') {
+                leaderboardFromStats = button.classList.contains('stat-card--score');
+                showScreen('leaderboard');
+                loadLeaderboard();
+            }
             else if (action === 'toggle-reminder') toggleReminder();
             else if (action === 'toggle-enter-side') toggleEnterSide();
-            else if (action === 'back-settings') showScreen('settings');
-            else if (action === 'back-game' || action === 'reopen-app') returnToGame();
+            else if (action === 'back-settings' || action === 'back-game') goBack();
+            else if (action === 'reopen-app') showScreen(homeScreen());
             else if (action === 'close-app') closeApplication();
             else if (button.dataset.letter) editDraft('letter', button.dataset.letter);
             else if (button.dataset.keyAction === 'enter') submit();
@@ -1273,8 +1283,7 @@
             if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
             if (event.key === 'Escape') {
                 event.preventDefault();
-                if (['rules', 'formula', 'leaderboard'].includes(screen)) showScreen('settings');
-                else if (screen !== 'game') returnToGame();
+                if (screen !== 'game') goBack();
                 return;
             }
             if (screen !== 'game') return;

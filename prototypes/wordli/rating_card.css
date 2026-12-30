@@ -1,0 +1,48 @@
+/* Только имя открывает карточку, не место и не вся строка. */
+.rating-trigger {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  background: none;
+  color: inherit;
+}
+
+.rating-trigger:focus-visible { outline-offset: -2px; }
+.rating-trigger[aria-expanded="true"] { color: var(--muted); }
+
+@media (hover: hover) {
+  .rating-trigger:hover { color: var(--muted); }
+}
+
+.rating-card {
+  max-width: calc(100vw - 28px);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rating-card dl { display: grid; gap: 6px; margin: 0; line-height: 1.48; }
+.rating-card dl div { display: flex; justify-content: space-between; gap: 8px; }
+.rating-card dt, .rating-equation small { color: #c2c2c2; }
+.rating-card dd { margin: 0; }
+.rating-card dl div:last-child dd { font-weight: 600; }
+
+.rating-equation {
+  display: grid;
+  grid-template-columns: max-content 18px max-content 18px max-content;
+  justify-content: end;
+  align-items: baseline;
+  gap: 0 7px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #4b4b4b;
+  text-align: right;
+  line-height: 1.5;
+}
+
+.rating-equation span { text-align: center; color: var(--muted); }
+.rating-equation small { font-size: 12px; line-height: 1.25; }
+.rating-equation small:nth-of-type(2) { grid-column: 3; }
+.rating-equation small:last-child { grid-column: 5; }

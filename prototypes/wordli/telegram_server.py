@@ -31,6 +31,8 @@ STATIC_ASSETS = {
     "/index.html": ("index.html", "text/html"),
     "/styles.css": ("styles.css", "text/css"),
     "/prototype.js": ("prototype.js", "text/javascript"),
+    "/rating_card.js": ("rating_card.js", "text/javascript"),
+    "/rating_card.css": ("rating_card.css", "text/css"),
     "/telegram_client.js": ("telegram_client.js", "text/javascript"),
     "/assets/score-formula.png": ("assets/score-formula.png", "image/png"),
     "/assets/quality-formula.png": ("assets/quality-formula.png", "image/png"),
